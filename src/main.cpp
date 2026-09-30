@@ -7,6 +7,7 @@
 #include "version.h"
 #include "./de_common/helpers/colors.hpp"
 #include "./de_common/helpers/helpers.hpp"
+#include "./de_common/helpers/shutdown_signal.hpp"
 #include "./de_common/helpers/util_rpi.hpp"
 #include "./de_common/helpers/getopt_cpp.hpp"
 #include "./de_common/de_databus/messages.hpp"
@@ -32,7 +33,6 @@ using namespace de;
 // This is a timestamp used as instance unique number. if changed then communicator module knows module has restarted.
 std::time_t instance_time_stamp;
 
-bool exit_me = false;
 
 // DroneEngage Current PartyID read from communicator
 std::string  PartyID;
@@ -55,7 +55,6 @@ static std::string hardware_serial;
 
 
        
-void quit_handler( int sig );
 void onReceive (const char * message, int len, Json_de jMsg);
 void uninit ();
 
@@ -242,8 +241,7 @@ void initSerial()
  **/
 void init (int argc, char *argv[]) 
 {
-    signal(SIGINT,quit_handler);
-    signal(SIGTERM,quit_handler);
+    de::shutdown::installHandlers();
     
     instance_time_stamp = std::time(nullptr);
     
@@ -308,24 +306,6 @@ void uninit ()
 
 
 
-// ------------------------------------------------------------------------------
-//   Quit Signal Handler
-// ------------------------------------------------------------------------------
-// this function is called when you press Ctrl-C
-void quit_handler( int sig )
-{
-	std::cout << _INFO_CONSOLE_TEXT << std::endl << "TERMINATING AT USER REQUEST" <<  _NORMAL_CONSOLE_TEXT_ << std::endl;
-	
-	try 
-    {
-        exit_me = true;
-        uninit();
-	}
-	catch (int error)
-    {
-
-    }
-}
 
 int main (int argc, char *argv[])
 {
@@ -338,8 +318,7 @@ int main (int argc, char *argv[])
     // de_common's CModule owns the periodic memory-health heartbeat now
     // (started automatically by cModule.init()); this loop just keeps the
     // process alive while the background threads (scheduler, UDP client) run.
-    while (!exit_me)
-    {
-       std::this_thread::sleep_for(std::chrono::seconds(1));
-    }
+    de::shutdown::waitForRequest();
+
+    uninit();
 }
