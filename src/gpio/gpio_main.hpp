@@ -10,6 +10,11 @@
 #include "../de_common/helpers/json_nlohmann.hpp"
 using Json_de = nlohmann::json;
 
+#include <atomic>
+#include <mutex>
+#include <thread>
+#include "gpio_caps.hpp"
+
 
 
 namespace de
@@ -58,6 +63,14 @@ namespace gpio
             void loopScheduler();
 
         public:
+
+            // Phase-3 (TASK-P3-05): "gpio" advert, optional "payload" advert
+            void setupCapabilities (const std::string& ver);
+            Json_de onCapabilityInvoke (const std::string& id, const std::string& ns,
+                                        const std::string& act, const Json_de& params,
+                                        std::string& err);
+
+        public:
             
 
             
@@ -82,6 +95,23 @@ namespace gpio
             bool m_exit_thread = true;
             
             CGPIODriver &m_gpio_driver = CGPIODriver::getInstance();
+
+        private:
+
+            const GPIO* resolvePin (const Json_de& pin, std::string& err) const;
+            Json_de invokeWrite (const Json_de& params, std::string& err);
+            Json_de invokeRead (const Json_de& params, std::string& err);
+            Json_de invokeRelease (std::string& err);
+            void publishPinStateChanges ();
+
+            bool m_caps_advertised = false;
+            // serializes invoke writes and the release pulse
+            std::mutex m_write_lock;
+            PAYLOAD_RELEASE_CONFIG m_payload;
+            std::atomic<bool> m_releasing {false};
+            // last published gpio state (only changed keys go out)
+            std::mutex m_state_lock;
+            Json_de m_last_state = Json_de::object();
 
         
     };

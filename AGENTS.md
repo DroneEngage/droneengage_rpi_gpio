@@ -24,6 +24,10 @@ Out-of-source in `build/`. Binaries: `bin/de_rpi_gpio`,
 
 Version is hard-coded (`1.4.1`), no `.version` auto-increment.
 
+### Tests
+
+    make -C src/gpio/test run           # capability adverts + release pulse, no WiringPi
+
 ### Dependencies
 
 Threads, WiringPi (only when `TEST_MODE_NO_WIRINGPI_LINK=OFF`).

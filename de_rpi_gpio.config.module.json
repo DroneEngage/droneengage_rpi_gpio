@@ -60,6 +60,22 @@
       "width": 1000
     }
   ]
+
+  /* Phase-3 "payload.release" (TASK-P3-05) - OPTIONAL. When present the
+     module advertises ns "payload" with a release {} action that pulses the
+     named pin: release value/width, wait pulse_ms (1..4000, default 1500),
+     back to rest. The pin must be in pins[] as an output.
+
+     digital pin:  "payload_release": { "name": "drop_relay", "release_value": 1, "rest_value": 0, "pulse_ms": 1500 }
+     PWM servo:    "payload_release": { "name": "drop_servo", "release_width": 102, "rest_width": 51, "pulse_ms": 1500 }
+
+     PWM widths are the module's duty scale 0..1024 (as in pins[].width),
+     not microseconds. For a 50 Hz servo ("value": 50): 1 ms ~ 51, 2 ms ~ 102.
+
+     de_mavlink can provide "payload" through the FC gripper instead
+     ("payload_provider": "fc_gripper"). Configure only one of them: when
+     both advertise, the communicator keeps the first and warns.
+  */
 }
 
 

@@ -202,6 +202,9 @@ void initDEModule(int argc, char *argv[])
     cModule.setHardware(hardware_serial, ENUM_HARDWARE_TYPE::HARDWARE_TYPE_CPU);
     
     cModule.setMessageOnReceive (&onReceive);
+
+    // Phase-3: "gpio" advert (+ "payload" when payload_release is configured)
+    cGPIOMain.setupCapabilities(version_string);
     
     
     // 0 = auto-detect: CModule::init() picks 8192 for localhost, 1472 for remote.

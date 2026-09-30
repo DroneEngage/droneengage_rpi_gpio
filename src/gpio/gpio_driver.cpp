@@ -193,6 +193,7 @@ int CGPIODriver::readPin(uint pin_number)
         return digitalRead (pin_number);
         #endif
     }
+    return 0;
 }
 
 void CGPIODriver::writePin(uint pin_number, uint pin_value)
