@@ -1,5 +1,9 @@
 #include <iostream>
 #ifdef TEST_MODE_NO_WIRINGPI_LINK
+#include <chrono>
+#include <fstream>
+#include <map>
+#include <sys/stat.h>
 void wiringPiSetupGpio(){}
 #else
 #include <wiringPi.h>
@@ -13,6 +17,65 @@ void wiringPiSetupGpio(){}
 
 
 using namespace de::gpio;
+
+#ifdef TEST_MODE_NO_WIRINGPI_LINK
+/**
+ * @brief GE-05 test-mode input seam: "gpio_inputs.json" in the working
+ * directory ({"<pin number>": 0|1}) drives the simulated input levels.
+ * Re-read when its mtime changes, checked at most every 100 ms. A
+ * missing file reads 0 (the previous behaviour).
+ */
+static int testModeReadInput (const uint pin_number)
+{
+    static std::map<uint,int> injected_inputs;
+    static time_t inputs_mtime_sec = 0;
+    static long   inputs_mtime_nsec = 0;
+    static uint64_t inputs_checked_ms = 0;
+
+    const uint64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (now_ms - inputs_checked_ms >= 100)
+    {
+        inputs_checked_ms = now_ms;
+
+        struct stat file_stat;
+        if (stat("gpio_inputs.json", &file_stat) == 0)
+        {
+            if (file_stat.st_mtime != inputs_mtime_sec
+                || file_stat.st_mtim.tv_nsec != inputs_mtime_nsec)
+            {
+                inputs_mtime_sec  = file_stat.st_mtime;
+                inputs_mtime_nsec = file_stat.st_mtim.tv_nsec;
+
+                injected_inputs.clear();
+                std::ifstream file("gpio_inputs.json");
+                const Json_de inputs = Json_de::parse(file, nullptr, false);
+                if (inputs.is_object())
+                {
+                    for (auto it = inputs.begin(); it != inputs.end(); ++it)
+                    {
+                        if (!it.value().is_number_integer()) continue;
+                        try
+                        {
+                            injected_inputs[std::stoul(it.key())] = it.value().get<int>();
+                        }
+                        catch (const std::exception&) {}
+                    }
+                }
+            }
+        }
+        else
+        {
+            injected_inputs.clear();
+            inputs_mtime_sec = 0;
+            inputs_mtime_nsec = 0;
+        }
+    }
+
+    const auto it = injected_inputs.find(pin_number);
+    return (it != injected_inputs.end()) ? it->second : 0;
+}
+#endif
 
 bool CGPIODriver::initGPIOFromConfigFile()
 {
@@ -204,6 +267,8 @@ int CGPIODriver::readPin(uint pin_number)
 
         #ifndef TEST_MODE_NO_WIRINGPI_LINK
         return digitalRead (pin_number);
+        #else
+        return testModeReadInput (pin_number);
         #endif
     }
     return 0;

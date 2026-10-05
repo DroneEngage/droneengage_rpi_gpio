@@ -98,7 +98,7 @@ namespace gpio
 
             std::string m_module_key;
             
-            bool m_exit_thread = true;
+            std::atomic<bool> m_exit_thread {true};
             
             CGPIODriver &m_gpio_driver = CGPIODriver::getInstance();
 
@@ -110,6 +110,7 @@ namespace gpio
             Json_de invokeRelease (std::string& err);
             Json_de invokePin (const PIN_SURFACE& surface, const Json_de& params, std::string& err);
             void publishPinStateChanges ();
+            void pollInputs ();
 
             // GPIO-Events: driver change observer -> went_on/went_off/changed
             const PIN_SURFACE* findSurfaceByPin (uint pin_number) const;
@@ -126,7 +127,7 @@ namespace gpio
             bool startPulse (const PIN_SURFACE& surface, uint pulse_ms);
             void runPulse (const PIN_SURFACE surface, uint pulse_ms);
 
-            bool m_caps_advertised = false;
+            std::atomic<bool> m_caps_advertised {false};
             // config-time pin event surfaces, built once in setupCapabilities
             std::vector<PIN_SURFACE> m_surfaces;
             // nonces of the Sync_EventFire messages this module emitted

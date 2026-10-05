@@ -293,6 +293,7 @@ void uninit ()
     std::cout <<__FILE__ << "." << __FUNCTION__ << " line:" << __LINE__ << "  "  << _LOG_CONSOLE_TEXT << "DEBUG: Unint" << _NORMAL_CONSOLE_TEXT_ << std::endl;
     #endif
     
+    cGPIOMain.uninit();
     cModule.uninit();
 
     #ifdef DEBUG

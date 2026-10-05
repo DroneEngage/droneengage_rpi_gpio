@@ -32,6 +32,19 @@ namespace gpio
 #define GPIO_DEBOUNCE_MS_MAX    10000
 
 /**
+ * @brief input debounce state (one per INPUT_PIN surface). A new level
+ * must hold for debounce_ms before it becomes the stable level; the
+ * first sample establishes the baseline without an edge.
+ */
+typedef struct DEBOUNCE
+{
+    int stable = -1;
+    int candidate = -1;
+    uint64_t since_ms = 0;
+} DEBOUNCE;
+
+
+/**
  * @brief one pin's event/command surface, built once from the config
  * "pins" block plus the driver's pin table (config-time pins only).
  * key == "" marks a pin whose state key collided with an earlier one:
@@ -47,6 +60,7 @@ typedef struct PIN_SURFACE
     uint pulse_ms;          // default 500, 1..4000
     uint debounce_ms;       // inputs: default 50, 0..10000
     enum Kind { DIGITAL_OUT, PWM_OUT, INPUT_PIN, OTHER } kind;
+    DEBOUNCE debounce;      // inputs: the debounced level (GE-05)
 } PIN_SURFACE;
 
 
@@ -527,6 +541,44 @@ inline std::optional<WRITE_OP> gpioPlanCommand (const PIN_SURFACE& surface,
 
     why = "unsupported verb";
     return std::nullopt;
+}
+
+
+/**
+ * @brief feed one raw input sample; returns true when the debounced
+ * stable level changed. The first sample sets the baseline silently;
+ * a new level must hold for debounce_ms (0 = immediate).
+ */
+inline bool gpioDebounce (DEBOUNCE& debounce, const int raw,
+                          const uint64_t now_ms, const uint debounce_ms)
+{
+    const int level = (raw != 0) ? 1 : 0;
+
+    if (debounce.stable < 0)
+    {
+        debounce.stable = level;
+        debounce.candidate = -1;
+        debounce.since_ms = now_ms;
+        return false;
+    }
+
+    if (level == debounce.stable)
+    {
+        debounce.candidate = -1;
+        return false;
+    }
+
+    if (level != debounce.candidate)
+    {
+        debounce.candidate = level;
+        debounce.since_ms = now_ms;
+    }
+
+    if (debounce_ms > 0 && now_ms - debounce.since_ms < debounce_ms) return false;
+
+    debounce.stable = level;
+    debounce.candidate = -1;
+    return true;
 }
 
 
