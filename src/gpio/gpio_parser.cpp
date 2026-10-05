@@ -214,7 +214,16 @@ void CGPIOParser::parseCommand(Json_de &andruav_message, const char *full_messag
                     break;
                 }
             }
-            break;       
+            break;
+
+
+            case TYPE_AndruavMessage_Sync_EventFire:
+            {
+                // gpio.<pin>.<verb> commands (mission emits, module events,
+                // operator fires). Never blocks the receive thread.
+                de::gpio::CGPIOMain::getInstance().onEventCommand(cmd);
+            }
+            break;
 
             default:
             {

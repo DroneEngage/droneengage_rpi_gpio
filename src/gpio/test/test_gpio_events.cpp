@@ -272,6 +272,73 @@ static void testNonceRing ()
     CHECK(ring.seen("d"), "empty nonce is not added");
 }
 
+static void testPlanCommand ()
+{
+    std::string why;
+    std::optional<WRITE_OP> op;
+
+    const PIN_SURFACE digital = mkSurface(3, PIN_SURFACE::DIGITAL_OUT, "led");
+    const PIN_SURFACE low     = mkSurface(4, PIN_SURFACE::DIGITAL_OUT, "relay", true);
+    const PIN_SURFACE pwm     = mkSurface(18, PIN_SURFACE::PWM_OUT, "gpio_18", false, 1000);
+    const PIN_SURFACE pwm0    = mkSurface(19, PIN_SURFACE::PWM_OUT, "gpio_19", false, 0);
+    const PIN_SURFACE input   = mkSurface(21, PIN_SURFACE::INPUT_PIN, "button");
+
+    const GPIO off_pin  = mkPin(3,  OUTPUT, 0, 0,    "led");
+    const GPIO on_pin   = mkPin(3,  OUTPUT, 1, 0,    "led");
+    const GPIO pwm_pin  = mkPin(18, PWM_OUTPUT, 50, 300, "gpio_18"); // pin_value = frequency
+
+    // digital on/off -> raw level
+    op = gpioPlanCommand(digital, off_pin, "on", Json_de::object(), why);
+    CHECK(op && op->op == WRITE_OP::WRITE_LEVEL && op->value == 1, "digital on -> raw 1");
+    op = gpioPlanCommand(digital, on_pin, "off", Json_de::object(), why);
+    CHECK(op && op->op == WRITE_OP::WRITE_LEVEL && op->value == 0, "digital off -> raw 0");
+    op = gpioPlanCommand(low, off_pin, "on", Json_de::object(), why);
+    CHECK(op && op->value == 0, "active_low on -> raw 0");
+
+    // toggle reads the driver state
+    op = gpioPlanCommand(digital, off_pin, "toggle", Json_de::object(), why);
+    CHECK(op && op->op == WRITE_OP::WRITE_LEVEL && op->value == 1, "toggle off pin -> on");
+    op = gpioPlanCommand(digital, on_pin, "toggle", Json_de::object(), why);
+    CHECK(op && op->value == 0, "toggle on pin -> off");
+
+    // pulse: default from surface, ms override, bad ms rejected
+    op = gpioPlanCommand(digital, off_pin, "pulse", Json_de::object(), why);
+    CHECK(op && op->op == WRITE_OP::PULSE && op->pulse_ms == 500, "pulse default 500");
+    op = gpioPlanCommand(digital, off_pin, "pulse", {{"ms", 300}}, why);
+    CHECK(op && op->op == WRITE_OP::PULSE && op->pulse_ms == 300, "pulse ms 300");
+    CHECK(!gpioPlanCommand(digital, off_pin, "pulse", {{"ms", 0}}, why), "pulse ms 0 rejected");
+    CHECK(!gpioPlanCommand(digital, off_pin, "pulse", {{"ms", 5000}}, why), "pulse ms >4000 rejected");
+    CHECK(!gpioPlanCommand(digital, off_pin, "pulse", {{"ms", "300"}}, why), "pulse ms wrong type rejected");
+
+    // PWM: on needs on_width; off keeps freq; set needs v
+    op = gpioPlanCommand(pwm, pwm_pin, "on", Json_de::object(), why);
+    CHECK(op && op->op == WRITE_OP::WRITE_PWM && op->value == 50 && op->width == 1000,
+          "pwm on -> freq kept + on_width");
+    CHECK(!gpioPlanCommand(pwm0, pwm_pin, "on", Json_de::object(), why), "pwm on without width rejected");
+    op = gpioPlanCommand(pwm, pwm_pin, "off", Json_de::object(), why);
+    CHECK(op && op->op == WRITE_OP::WRITE_PWM && op->value == 50 && op->width == 0, "pwm off -> width 0");
+    op = gpioPlanCommand(pwm, pwm_pin, "set", {{"v", 512}}, why);
+    CHECK(op && op->width == 512, "pwm set 512");
+    CHECK(!gpioPlanCommand(pwm, pwm_pin, "set", Json_de::object(), why), "pwm set without v rejected");
+    CHECK(!gpioPlanCommand(pwm, pwm_pin, "set", {{"v", -1}}, why), "pwm set v<0 rejected");
+    CHECK(!gpioPlanCommand(pwm, pwm_pin, "set", {{"v", 2000}}, why), "pwm set v>1024 rejected");
+
+    // inputs take no verbs
+    CHECK(!gpioPlanCommand(input, off_pin, "on", Json_de::object(), why), "input on rejected");
+    CHECK(!gpioPlanCommand(input, off_pin, "pulse", Json_de::object(), why), "input pulse rejected");
+
+    // notification verbs and unknown verbs are not commands
+    for (const char* verb : {"went_on", "went_off", "changed", "blink", "set", "write"})
+    {
+        if (std::string(verb) == "set") continue; // 'set' is a PWM verb; check on digital below
+        CHECK(!gpioPlanCommand(digital, off_pin, verb, Json_de::object(), why),
+              std::string("digital verb rejected: ") + verb);
+    }
+    CHECK(!gpioPlanCommand(digital, off_pin, "set", {{"v", 1}}, why), "digital set rejected");
+    CHECK(!gpioPlanCommand(pwm, pwm_pin, "toggle", Json_de::object(), why), "pwm toggle rejected");
+    CHECK(!gpioPlanCommand(pwm, pwm_pin, "pulse", Json_de::object(), why), "pwm pulse rejected");
+}
+
 int main ()
 {
     testBuildSurfaces();
@@ -279,6 +346,7 @@ int main ()
     testParseEventName();
     testEdgeEvents();
     testNonceRing();
+    testPlanCommand();
 
     if (failures == 0) std::cout << "test_gpio_events: all passed" << std::endl;
     return failures == 0 ? 0 : 1;

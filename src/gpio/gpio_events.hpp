@@ -11,6 +11,7 @@
 
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -303,6 +304,106 @@ inline std::vector<std::pair<std::string, Json_de>> gpioEdgeEvents (
     }
 
     return out;
+}
+
+
+/**
+ * @brief one planned driver write from a gpio.<pin>.<verb> command.
+ * WRITE_LEVEL: raw digital level in `value`. WRITE_PWM: `value` is the
+ * frequency, `width` the duty. PULSE: assert on-level, wait `pulse_ms`,
+ * restore (the worker owns the timing).
+ */
+typedef struct WRITE_OP
+{
+    enum Op { WRITE_LEVEL, WRITE_PWM, PULSE } op;
+    uint value;
+    uint width;
+    uint pulse_ms;
+} WRITE_OP;
+
+
+/**
+ * @brief command verb table: resolve a gpio.<pin>.<verb> command into a
+ * driver write. Returns no value (why set) for inputs, notification
+ * verbs, unknown verbs, bad payloads and unsupportable requests
+ * (PWM on with no configured width, missing set.v, bad pulse ms).
+ */
+inline std::optional<WRITE_OP> gpioPlanCommand (const PIN_SURFACE& surface,
+                                              const GPIO& now,
+                                              const std::string& verb,
+                                              const Json_de& payload,
+                                              std::string& why)
+{
+    if (surface.kind == PIN_SURFACE::INPUT_PIN)
+    {
+        why = "input pin takes no commands";
+        return std::nullopt;
+    }
+    if (surface.kind != PIN_SURFACE::DIGITAL_OUT && surface.kind != PIN_SURFACE::PWM_OUT)
+    {
+        why = "unsupported pin mode";
+        return std::nullopt;
+    }
+
+    if (surface.kind == PIN_SURFACE::DIGITAL_OUT)
+    {
+        if (verb == "on" || verb == "off")
+        {
+            return WRITE_OP{WRITE_OP::WRITE_LEVEL,
+                            gpioRawFor(surface, verb == "on"), 0, 0};
+        }
+        if (verb == "toggle")
+        {
+            return WRITE_OP{WRITE_OP::WRITE_LEVEL,
+                            gpioRawFor(surface, !gpioLogical(surface, now.pin_value)), 0, 0};
+        }
+        if (verb == "pulse")
+        {
+            uint pulse_ms = surface.pulse_ms;
+            if (payload.contains("ms"))
+            {
+                if (!payload["ms"].is_number_integer()
+                    || payload["ms"].get<int>() < 1
+                    || payload["ms"].get<int>() > (int) GPIO_PULSE_MS_MAX)
+                {
+                    why = "pulse ms must be 1.." + std::to_string(GPIO_PULSE_MS_MAX);
+                    return std::nullopt;
+                }
+                pulse_ms = payload["ms"].get<uint>();
+            }
+            return WRITE_OP{WRITE_OP::PULSE, 0, 0, pulse_ms};
+        }
+    }
+    else
+    {
+        if (verb == "on")
+        {
+            if (surface.on_width == 0)
+            {
+                why = "no configured width for pwm on";
+                return std::nullopt;
+            }
+            return WRITE_OP{WRITE_OP::WRITE_PWM, now.pin_value, surface.on_width, 0};
+        }
+        if (verb == "off")
+        {
+            return WRITE_OP{WRITE_OP::WRITE_PWM, now.pin_value, 0, 0};
+        }
+        if (verb == "set")
+        {
+            if (!payload.contains("v") || !payload["v"].is_number_integer()
+                || payload["v"].get<int>() < 0 || payload["v"].get<int>() > (int) MAX_PWM)
+            {
+                why = "set needs v 0.." + std::to_string(MAX_PWM);
+                return std::nullopt;
+            }
+            return WRITE_OP{WRITE_OP::WRITE_PWM, now.pin_value,
+                            payload["v"].get<uint>(), 0};
+        }
+    }
+
+    why = "unsupported verb";
+    return std::nullopt;
 }
 
 
