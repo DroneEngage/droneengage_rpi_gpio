@@ -323,6 +323,129 @@ typedef struct WRITE_OP
 
 
 /**
+ * @brief ns "gpio" advert. Wire names match the Phase-2 bridge and the v1
+ * importer: write {pin, value, pwm?}, read {pin}. "pin" is a configured pin
+ * name (-> n) or a GPIO number (-> p); names are listed in its desc since an
+ * enum cannot also accept numbers. Per-pin do actions (GE-04) are added
+ * for every surfaced output pin; pass an empty surfaces vector for the
+ * base advert (the too-large fallback).
+ */
+inline Json_de gpioBuildAdvert (const std::vector<GPIO>& pins,
+                                const std::vector<PIN_SURFACE>& surfaces,
+                                const std::string& ver,
+                                std::vector<std::string>& warnings)
+{
+    std::string names;
+    Json_de state = Json_de::object();
+    for (const GPIO& gpio : pins)
+    {
+        if (!gpio.pin_name.empty())
+        {
+            if (!names.empty()) names += ", ";
+            names += gpio.pin_name;
+        }
+        if (gpioIsOutput(gpio))
+        {
+            state[gpioStateKey(gpio)] = {{"type", "int"},
+                                         {"desc", "GPIO " + std::to_string(gpio.pin_number)
+                                            + (gpio.pin_mode == PWM_OUTPUT ? " PWM width" : " level")}};
+        }
+        else if (gpio.pin_mode == INPUT)
+        {
+            state[gpioStateKey(gpio)] = {{"type", "int"},
+                                         {"desc", "GPIO " + std::to_string(gpio.pin_number)
+                                            + " input level"}};
+        }
+    }
+
+    const std::string pin_desc = names.empty()
+        ? "GPIO number"
+        : "pin name (" + names + ") or GPIO number";
+
+    const Json_de pin_param = {{"type", {"string", "int"}}, {"desc", pin_desc}};
+
+    Json_de advert =
+    {
+        {"schema",  "de.cap/1"},
+        {"ns",      "gpio"},
+        {"module",  "droneengage_rpi_gpio"},
+        {"ver",     ver},
+        {"desc",    "events: gpio.<pin>.went_on|went_off|changed {v,src}; commands: gpio.<pin>.on|off|toggle|pulse{ms}|set{v}"},
+        {"actions", {
+            {"write", {
+                {"desc", "set an output pin (value) or a PWM pin (value = frequency, pwm = width 0..1024)"},
+                {"params", {
+                    {"pin",   pin_param},
+                    {"value", {{"type", "int"}, {"min", 0}}},
+                    {"pwm",   {{"type", "int"}, {"optional", true}, {"min", 0}, {"max", MAX_PWM}, {"desc", "PWM width, PWM pins only"}}}
+                }}
+            }},
+            {"read", {
+                {"desc", "read an input pin"},
+                {"params", {
+                    {"pin", pin_param}
+                }}
+            }}
+        }}
+    };
+    if (!state.empty()) advert["state"] = state;
+
+    // one action per commandable config-time output pin (GE-04); the
+    // reserved write/read names win, inputs and collided pins are skipped
+    for (const PIN_SURFACE& surface : surfaces)
+    {
+        if (surface.key.empty()) continue;
+        if (surface.kind != PIN_SURFACE::DIGITAL_OUT && surface.kind != PIN_SURFACE::PWM_OUT)
+            continue;
+
+        const GPIO* gpio = nullptr;
+        for (const GPIO& g : pins)
+        {
+            if (g.pin_number == surface.pin_number) { gpio = &g; break; }
+        }
+        const std::string label = (gpio != nullptr && !gpio->pin_name.empty())
+            ? "'" + gpio->pin_name + "'"
+            : "GPIO " + std::to_string(surface.pin_number);
+
+        if (surface.key == "write" || surface.key == "read")
+        {
+            warnings.push_back("pin " + label + " collides with reserved action gpio."
+                + surface.key + "; use gpio.write or events");
+            continue;
+        }
+
+        if (surface.kind == PIN_SURFACE::DIGITAL_OUT)
+        {
+            advert["actions"][surface.key] =
+            {
+                {"desc", "switch " + label + " on/off, or pulse it"},
+                {"timeout_s", 5},
+                {"params", {
+                    {"on",       {{"type", "bool"}, {"desc", "logical level (active_low aware)"}}},
+                    {"pulse_ms", {{"type", "int"}, {"optional", true}, {"min", 1}, {"max", GPIO_PULSE_MS_MAX},
+                                  {"desc", "pulse instead: assert, wait, restore"}}}
+                }}
+            };
+        }
+        else
+        {
+            advert["actions"][surface.key] =
+            {
+                {"desc", "set PWM width of " + label + " (0 = off)"},
+                {"params", {
+                    {"pwm",   {{"type", "int"}, {"min", 0}, {"max", MAX_PWM}}},
+                    {"value", {{"type", "int"}, {"optional", true}, {"min", 1},
+                               {"desc", "frequency; default = configured"}}}
+                }}
+            };
+        }
+    }
+
+    return advert;
+}
+
+
+/**
  * @brief command verb table: resolve a gpio.<pin>.<verb> command into a
  * driver write. Returns no value (why set) for inputs, notification
  * verbs, unknown verbs, bad payloads and unsupportable requests

@@ -339,6 +339,87 @@ static void testPlanCommand ()
     CHECK(!gpioPlanCommand(pwm, pwm_pin, "pulse", Json_de::object(), why), "pwm pulse rejected");
 }
 
+static void testPinActionsAdvert ()
+{
+    std::string err;
+    std::vector<std::string> warnings;
+
+    const std::vector<GPIO> pins = {
+        mkPin(2,  OUTPUT,     1, 0,    "power_led", SYSTEM),
+        mkPin(3,  OUTPUT,     1, 0,    "camera_flash"),
+        mkPin(18, PWM_OUTPUT, 100, 1000, ""),
+        mkPin(21, INPUT,      0, 0,    "button"),
+        mkPin(5,  OUTPUT,     0, 0,    "gpio_4"),   // collides with pin 4
+        mkPin(4,  OUTPUT,     0, 0,    ""),
+        mkPin(9,  OUTPUT,     0, 0,    "write"),    // reserved action name
+    };
+    const Json_de cfg = Json_de::array({
+        {{"gpio", 2},  {"mode", 1}, {"gpio_type", 1}, {"name", "power_led"}},
+        {{"gpio", 3},  {"mode", 1}, {"name", "camera_flash"}},
+        {{"gpio", 18}, {"mode", 2}, {"value", 100}, {"width", 1000}},
+        {{"gpio", 21}, {"mode", 0}, {"name", "button"}},
+        {{"gpio", 5},  {"mode", 1}, {"name", "gpio_4"}},
+        {{"gpio", 4},  {"mode", 1}},
+        {{"gpio", 9},  {"mode", 1}, {"name", "write"}},
+    });
+
+    warnings.clear();
+    const std::vector<PIN_SURFACE> surfaces = gpioBuildSurfaces(cfg, pins, warnings);
+    const Json_de advert = gpioBuildAdvert(pins, surfaces, "1.6.4", warnings);
+    CHECK(de::comm::capValidateAdvert(advert, err), "pin-action advert validates: " + err);
+
+    const Json_de& actions = advert["actions"];
+    CHECK(actions.contains("power_led"), "SYSTEM pin action present (not gated by events)");
+    CHECK(actions.contains("camera_flash"), "digital pin action present");
+    CHECK(actions.contains("gpio_18"), "PWM pin action present");
+    CHECK(!actions.contains("button"), "input pin has no action");
+    // pin 5 is first in config order and wins the "gpio_4" key; the
+    // colliding pin 4 produces no second action
+    CHECK(actions.contains("gpio_4") && actions.size() == 6,
+          "collision loser adds no action, count " + std::to_string(actions.size()));
+    // the pin named "write" gets no per-pin action: the reserved base
+    // action wins and is untouched
+    CHECK(actions["write"]["params"].contains("pin"), "reserved name keeps the base write action");
+
+    const Json_de& flash = actions["camera_flash"];
+    CHECK(flash["timeout_s"] == 5, "digital action timeout_s 5");
+    CHECK(flash["params"]["on"]["type"] == "bool", "on is bool");
+    CHECK(!flash["params"]["on"].value("optional", false), "on is required");
+    CHECK(flash["params"]["pulse_ms"].value("optional", false)
+          && flash["params"]["pulse_ms"]["max"] == 4000, "pulse_ms optional 1..4000");
+
+    const Json_de& pwm_act = actions["gpio_18"];
+    CHECK(pwm_act["params"]["pwm"]["type"] == "int"
+          && !pwm_act["params"]["pwm"].value("optional", false), "pwm required int");
+    CHECK(pwm_act["params"]["pwm"]["max"] == 1024, "pwm max 1024");
+    CHECK(pwm_act["params"]["value"].value("optional", false), "value optional");
+
+    CHECK(warnings.size() == 2, "collision + reserved warnings, got "
+          + std::to_string(warnings.size()));
+
+    // too-large advert falls back to the base actions
+    {
+        std::vector<GPIO> many_pins;
+        Json_de many_cfg = Json_de::array();
+        for (int i = 0; i < 54; ++i)
+        {
+            char name[40];
+            snprintf(name, sizeof(name), "pin_number_with_a_long_name_%02d", i);
+            many_pins.push_back(mkPin(i, OUTPUT, 0, 0, name));
+            many_cfg.push_back({{"gpio", i}, {"mode", 1}, {"name", name}});
+        }
+        warnings.clear();
+        const std::vector<PIN_SURFACE> many = gpioBuildSurfaces(many_cfg, many_pins, warnings);
+        const Json_de full = gpioBuildAdvert(many_pins, many, "1.6.4", warnings);
+        CHECK(full.dump().size() > CAP_ADVERT_MAX_BYTES - 256,
+              "54 named pins overflow the advert size: " + std::to_string(full.dump().size()));
+        const Json_de base = gpioBuildAdvert(many_pins, {}, "1.6.4", warnings);
+        CHECK(de::comm::capValidateAdvert(base, err), "fallback advert validates: " + err);
+        CHECK(base.dump().size() <= CAP_ADVERT_MAX_BYTES, "fallback fits");
+        CHECK(base["actions"].size() == 2, "fallback keeps write+read only");
+    }
+}
+
 int main ()
 {
     testBuildSurfaces();
@@ -347,6 +428,7 @@ int main ()
     testEdgeEvents();
     testNonceRing();
     testPlanCommand();
+    testPinActionsAdvert();
 
     if (failures == 0) std::cout << "test_gpio_events: all passed" << std::endl;
     return failures == 0 ? 0 : 1;

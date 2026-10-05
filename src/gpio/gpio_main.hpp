@@ -108,6 +108,7 @@ namespace gpio
             Json_de invokeWrite (const Json_de& params, std::string& err);
             Json_de invokeRead (const Json_de& params, std::string& err);
             Json_de invokeRelease (std::string& err);
+            Json_de invokePin (const PIN_SURFACE& surface, const Json_de& params, std::string& err);
             void publishPinStateChanges ();
 
             // GPIO-Events: driver change observer -> went_on/went_off/changed
