@@ -105,9 +105,18 @@ namespace gpio
             Json_de invokeRelease (std::string& err);
             void publishPinStateChanges ();
 
+            // GPIO-Events: driver change observer -> went_on/went_off/changed
+            const PIN_SURFACE* findSurfaceByPin (uint pin_number) const;
+            const PIN_SURFACE* findSurfaceByKey (const std::string& key) const;
+            void onPinChange (const PIN_CHANGE& change);
+            void emitGpio (const std::string& key_verb, const Json_de& payload);
+
             bool m_caps_advertised = false;
             // config-time pin event surfaces, built once in setupCapabilities
             std::vector<PIN_SURFACE> m_surfaces;
+            // nonces of the Sync_EventFire messages this module emitted
+            // (self-echo filter for the GE-03 command consumer)
+            CNonceRing m_emitted_nonces {64};
             // serializes invoke writes and the release pulse
             std::mutex m_write_lock;
             PAYLOAD_RELEASE_CONFIG m_payload;

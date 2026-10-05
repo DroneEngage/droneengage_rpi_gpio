@@ -80,6 +80,12 @@ inline Json_de gpioBuildAdvert (const std::vector<GPIO>& pins, const std::string
                                          {"desc", "GPIO " + std::to_string(gpio.pin_number)
                                             + (gpio.pin_mode == PWM_OUTPUT ? " PWM width" : " level")}};
         }
+        else if (gpio.pin_mode == INPUT)
+        {
+            state[gpioStateKey(gpio)] = {{"type", "int"},
+                                         {"desc", "GPIO " + std::to_string(gpio.pin_number)
+                                            + " input level"}};
+        }
     }
 
     const std::string pin_desc = names.empty()
@@ -94,6 +100,7 @@ inline Json_de gpioBuildAdvert (const std::vector<GPIO>& pins, const std::string
         {"ns",      "gpio"},
         {"module",  "droneengage_rpi_gpio"},
         {"ver",     ver},
+        {"desc",    "events: gpio.<pin>.went_on|went_off|changed {v,src}; commands: gpio.<pin>.on|off|toggle|pulse{ms}|set{v}"},
         {"actions", {
             {"write", {
                 {"desc", "set an output pin (value) or a PWM pin (value = frequency, pwm = width 0..1024)"},

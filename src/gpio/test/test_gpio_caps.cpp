@@ -69,12 +69,14 @@ static void testGpioAdvert ()
     CHECK(paramErrors(advert, "write", {{"name", "x"}, {"value", 1}}) > 0, "unknown key 'name' rejected");
     CHECK(paramErrors(advert, "read", {{"pin", "button"}}) == 0, "read by name");
 
-    // state: output pins only, invalid names fall back to gpio_<n>
+    // state: output pins and, since GE-02, input pins too; invalid names
+    // fall back to gpio_<n>
     const Json_de& st = advert["state"];
     CHECK(st.contains("power_led") && st.contains("camera_flash"), "named outputs in state");
     CHECK(st.contains("gpio_18"), "unnamed PWM pin -> gpio_18");
     CHECK(st.contains("gpio_22"), "invalid name -> gpio_22");
-    CHECK(!st.contains("button") && !st.contains("gpio_21"), "inputs not in state");
+    CHECK(st.contains("button") && st["button"]["desc"].get<std::string>().find("input level") != std::string::npos,
+          "inputs in state since GE-02");
 
     CHECK(gpioStateValue(samplePins()[2]) == 1000, "PWM state value is the width");
     CHECK(gpioStateValue(samplePins()[0]) == 1, "output state value is the level");

@@ -9,8 +9,11 @@
  * debounce. No WiringPi, no bus; covered by src/gpio/test.
  */
 
+#include <deque>
+#include <mutex>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "gpio_caps.hpp"
@@ -260,6 +263,86 @@ inline const char* gpioCauseName (const ENUM_GPIO_CAUSE cause)
         default:            return "legacy";
     }
 }
+
+
+/**
+ * @brief edge-only notification rules. Given a surface and a driver
+ * PIN_CHANGE, returns the (verb, payload) pairs to fire - empty when the
+ * change is not an edge. "v" = logical level for digital and input pins,
+ * width for PWM; "src" = the cause name.
+ */
+inline std::vector<std::pair<std::string, Json_de>> gpioEdgeEvents (
+    const PIN_SURFACE& surface, const PIN_CHANGE& change)
+{
+    std::vector<std::pair<std::string, Json_de>> out;
+
+    const bool is_pwm = (surface.kind == PIN_SURFACE::PWM_OUT);
+    const uint old_level = is_pwm ? change.old_width : change.old_value;
+    const uint new_level = is_pwm ? change.new_width : change.new_value;
+
+    const bool was = gpioLogical(surface, old_level);
+    const bool now = gpioLogical(surface, new_level);
+
+    if (was != now)
+    {
+        Json_de payload =
+        {
+            {"v",   is_pwm ? (int) new_level : (now ? 1 : 0)},
+            {"src", gpioCauseName(change.cause)}
+        };
+        out.push_back({now ? "went_on" : "went_off", payload});
+    }
+    else if (is_pwm && was && change.old_width != change.new_width)
+    {
+        Json_de payload =
+        {
+            {"v",   (int) change.new_width},
+            {"src", gpioCauseName(change.cause)}
+        };
+        out.push_back({"changed", payload});
+    }
+
+    return out;
+}
+
+
+/**
+ * @brief bounded nonce dedupe ring: seen() checks membership, add()
+ * inserts and evicts the oldest entry past the capacity. Thread-safe.
+ */
+class CNonceRing
+{
+    public:
+
+        explicit CNonceRing (const size_t capacity) : m_capacity(capacity) {}
+
+        bool seen (const std::string& nonce)
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            return m_set.count(nonce) > 0;
+        }
+
+        void add (const std::string& nonce)
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (nonce.empty() || m_set.count(nonce) > 0) return;
+            m_set.insert(nonce);
+            m_order.push_back(nonce);
+            while (m_order.size() > m_capacity)
+            {
+                m_set.erase(m_order.front());
+                m_order.pop_front();
+            }
+        }
+
+    private:
+
+        const size_t m_capacity;
+        std::mutex m_mutex;
+        std::set<std::string> m_set;
+        std::deque<std::string> m_order;
+};
+
 
 }
 }

@@ -182,11 +182,103 @@ static void testParseEventName ()
     CHECK(!gpioParseEventName("", key, verb), "empty rejected");
 }
 
+static PIN_SURFACE mkSurface (uint pin, PIN_SURFACE::Kind kind,
+                              const std::string& key = "pin",
+                              bool active_low = false, uint on_width = 0)
+{
+    PIN_SURFACE s;
+    s.pin_number = pin; s.kind = kind; s.key = key;
+    s.events = true; s.active_low = active_low; s.on_width = on_width;
+    s.pulse_ms = 500; s.debounce_ms = 50;
+    return s;
+}
+
+static PIN_CHANGE mkChange (uint pin, uint mode, uint old_value, uint new_value,
+                            uint old_width, uint new_width,
+                            ENUM_GPIO_CAUSE cause = CAUSE_LEGACY)
+{
+    PIN_CHANGE c;
+    c.pin = pin; c.mode = mode;
+    c.old_value = old_value; c.new_value = new_value;
+    c.old_width = old_width; c.new_width = new_width;
+    c.cause = cause;
+    return c;
+}
+
+static void testEdgeEvents ()
+{
+    const PIN_SURFACE digital = mkSurface(3, PIN_SURFACE::DIGITAL_OUT, "led");
+
+    // digital on/off: exactly one edge event each
+    {
+        const auto ev = gpioEdgeEvents(digital, mkChange(3, OUTPUT, 0, 1, 0, 0, CAUSE_INVOKE));
+        CHECK(ev.size() == 1 && ev[0].first == "went_on"
+              && ev[0].second["v"] == 1 && ev[0].second["src"] == "invoke",
+              "digital 0->1: went_on {v:1,src:invoke}");
+    }
+    {
+        const auto ev = gpioEdgeEvents(digital, mkChange(3, OUTPUT, 1, 0, 0, 0));
+        CHECK(ev.size() == 1 && ev[0].first == "went_off"
+              && ev[0].second["v"] == 0 && ev[0].second["src"] == "legacy",
+              "digital 1->0: went_off {v:0,src:legacy}");
+    }
+
+    // no-op write: nothing
+    CHECK(gpioEdgeEvents(digital, mkChange(3, OUTPUT, 1, 1, 0, 0)).empty(),
+          "digital no-op write emits nothing");
+
+    // active_low: physical 1->0 is a logical went_on
+    {
+        const PIN_SURFACE low = mkSurface(3, PIN_SURFACE::DIGITAL_OUT, "relay", true);
+        const auto ev = gpioEdgeEvents(low, mkChange(3, OUTPUT, 1, 0, 0, 0));
+        CHECK(ev.size() == 1 && ev[0].first == "went_on" && ev[0].second["v"] == 1,
+              "active_low 1->0 is went_on");
+    }
+
+    // PWM: width 0->w went_on {v:w}, w->0 went_off, w1->w2 changed, w->w none
+    {
+        const PIN_SURFACE pwm = mkSurface(18, PIN_SURFACE::PWM_OUT, "gpio_18");
+        auto ev = gpioEdgeEvents(pwm, mkChange(18, PWM_OUTPUT, 100, 100, 0, 512, CAUSE_EVENT));
+        CHECK(ev.size() == 1 && ev[0].first == "went_on" && ev[0].second["v"] == 512
+              && ev[0].second["src"] == "event", "PWM 0->512 went_on {v:512,src:event}");
+        ev = gpioEdgeEvents(pwm, mkChange(18, PWM_OUTPUT, 100, 100, 512, 0));
+        CHECK(ev.size() == 1 && ev[0].first == "went_off" && ev[0].second["v"] == 0,
+              "PWM 512->0 went_off");
+        ev = gpioEdgeEvents(pwm, mkChange(18, PWM_OUTPUT, 100, 100, 512, 800));
+        CHECK(ev.size() == 1 && ev[0].first == "changed" && ev[0].second["v"] == 800,
+              "PWM 512->800 changed {v:800}");
+        CHECK(gpioEdgeEvents(pwm, mkChange(18, PWM_OUTPUT, 100, 100, 512, 512)).empty(),
+              "PWM same width emits nothing");
+    }
+
+    // input edges, active_low aware
+    {
+        const PIN_SURFACE in = mkSurface(21, PIN_SURFACE::INPUT_PIN, "button");
+        const auto ev = gpioEdgeEvents(in, mkChange(21, INPUT, 0, 1, 0, 0, CAUSE_INPUT));
+        CHECK(ev.size() == 1 && ev[0].first == "went_on" && ev[0].second["src"] == "input",
+              "input edge went_on {src:input}");
+    }
+}
+
+static void testNonceRing ()
+{
+    CNonceRing ring(3);
+    CHECK(!ring.seen("a"), "empty ring misses");
+    ring.add("a"); ring.add("b"); ring.add("c");
+    CHECK(ring.seen("a") && ring.seen("b") && ring.seen("c"), "added nonces seen");
+    ring.add("d");
+    CHECK(!ring.seen("a") && ring.seen("d"), "oldest evicted past capacity");
+    ring.add("");
+    CHECK(ring.seen("d"), "empty nonce is not added");
+}
+
 int main ()
 {
     testBuildSurfaces();
     testLogicalAndRaw();
     testParseEventName();
+    testEdgeEvents();
+    testNonceRing();
 
     if (failures == 0) std::cout << "test_gpio_events: all passed" << std::endl;
     return failures == 0 ? 0 : 1;

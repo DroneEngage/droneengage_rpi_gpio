@@ -121,10 +121,68 @@ void de::gpio::CGPIOMain::setupCapabilities (const std::string& ver)
 
     m_caps_advertised = true;
 
+    // attach the pin-change observer last: boot and capability setup stay
+    // silent, every later change emits gpio.<pin>.went_on|went_off|changed
+    m_gpio_driver.setChangeObserver([this](const PIN_CHANGE& change)
+    {
+        onPinChange(change);
+    });
+
     if (m_payload.enabled)
     {
         facade.publishState("payload", {{"armed_pin", m_payload.name}}, true);
     }
+}
+
+
+/**
+ * @brief driver observer: edge notifications for surfaced pins, then the
+ * state publish. Runs outside the driver lock on the writer's thread.
+ */
+void de::gpio::CGPIOMain::onPinChange (const PIN_CHANGE& change)
+{
+    const PIN_SURFACE* surface = findSurfaceByPin(change.pin);
+    if ((surface != nullptr) && !surface->key.empty() && surface->events)
+    {
+        for (const std::pair<std::string, Json_de>& ev : gpioEdgeEvents(*surface, change))
+        {
+            emitGpio(surface->key + "." + ev.first, ev.second);
+        }
+    }
+
+    publishPinStateChanges();
+}
+
+
+/**
+ * @brief fire a gpio.<key>.<verb> event and remember its nonce so the
+ * command consumer can drop our own echoes.
+ */
+void de::gpio::CGPIOMain::emitGpio (const std::string& key_verb, const Json_de& payload)
+{
+    const std::string nonce =
+        CGPIO_Facade::getInstance().fireEvent("gpio", key_verb, payload);
+    m_emitted_nonces.add(nonce);
+}
+
+
+const de::gpio::PIN_SURFACE* de::gpio::CGPIOMain::findSurfaceByPin (const uint pin_number) const
+{
+    for (const PIN_SURFACE& surface : m_surfaces)
+    {
+        if (surface.pin_number == pin_number) return &surface;
+    }
+    return nullptr;
+}
+
+
+const de::gpio::PIN_SURFACE* de::gpio::CGPIOMain::findSurfaceByKey (const std::string& key) const
+{
+    for (const PIN_SURFACE& surface : m_surfaces)
+    {
+        if (!surface.key.empty() && surface.key == key) return &surface;
+    }
+    return nullptr;
 }
 
 
