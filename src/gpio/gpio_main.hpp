@@ -6,6 +6,7 @@
 #include "gpio_facade.hpp"
 #include "gpio_parser.hpp"
 #include "gpio_driver.hpp"
+#include "gpio_events.hpp"
 
 #include "../de_common/helpers/json_nlohmann.hpp"
 using Json_de = nlohmann::json;
@@ -98,13 +99,15 @@ namespace gpio
 
         private:
 
-            const GPIO* resolvePin (const Json_de& pin, std::string& err) const;
+            bool resolvePin (const Json_de& pin, GPIO& gpio, std::string& err) const;
             Json_de invokeWrite (const Json_de& params, std::string& err);
             Json_de invokeRead (const Json_de& params, std::string& err);
             Json_de invokeRelease (std::string& err);
             void publishPinStateChanges ();
 
             bool m_caps_advertised = false;
+            // config-time pin event surfaces, built once in setupCapabilities
+            std::vector<PIN_SURFACE> m_surfaces;
             // serializes invoke writes and the release pulse
             std::mutex m_write_lock;
             PAYLOAD_RELEASE_CONFIG m_payload;

@@ -82,12 +82,20 @@ bool de::gpio::CGPIOMain::uninit()
 void de::gpio::CGPIOMain::setupCapabilities (const std::string& ver)
 {
     const std::vector<GPIO> pins = m_gpio_driver.getGPIOStatus();
+    const Json_de& jsonConfig = de::CConfigFile::getInstance().GetConfigJSON();
+
+    std::vector<std::string> surface_warnings;
+    m_surfaces = gpioBuildSurfaces(jsonConfig.value("pins", Json_de::array()), pins,
+                                 surface_warnings);
+    for (const std::string& warning : surface_warnings)
+    {
+        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "gpio surface: " << warning << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    }
 
     std::vector<std::string> adverts;
     adverts.push_back(gpioBuildAdvert(pins, ver).dump());
 
     std::string err;
-    const Json_de& jsonConfig = de::CConfigFile::getInstance().GetConfigJSON();
     if (!payloadParseConfig(jsonConfig, pins, m_payload, err))
     {
         std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "payload_release ignored: " << err << _NORMAL_CONSOLE_TEXT_ << std::endl;
@@ -138,19 +146,19 @@ Json_de de::gpio::CGPIOMain::onCapabilityInvoke (const std::string& id, const st
 /**
  * @brief "pin" is a configured name (string) or a GPIO number (int).
  */
-const de::gpio::GPIO* de::gpio::CGPIOMain::resolvePin (const Json_de& pin, std::string& err) const
+bool de::gpio::CGPIOMain::resolvePin (const Json_de& pin, GPIO& gpio, std::string& err) const
 {
-    const GPIO* gpio = nullptr;
+    bool found = false;
     if (pin.is_string())
     {
-        gpio = m_gpio_driver.getGPIOByName(pin.get<std::string>());
+        found = m_gpio_driver.getGPIOCopyByName(pin.get<std::string>(), gpio);
     }
     else if (pin.is_number_integer() && pin.get<int>() >= 0)
     {
-        gpio = m_gpio_driver.getGPIOByNumber(pin.get<uint>());
+        found = m_gpio_driver.getGPIOCopyByNumber(pin.get<uint>(), gpio);
     }
-    if (gpio == nullptr) err = "unknown pin " + pin.dump();
-    return gpio;
+    if (!found) err = "unknown pin " + pin.dump();
+    return found;
 }
 
 
@@ -158,58 +166,61 @@ Json_de de::gpio::CGPIOMain::invokeWrite (const Json_de& params, std::string& er
 {
     std::lock_guard<std::mutex> lock(m_write_lock);
 
-    const GPIO* gpio = resolvePin(params["pin"], err);
-    if (gpio == nullptr) return Json_de::object();
+    GPIO gpio;
+    if (!resolvePin(params["pin"], gpio, err)) return Json_de::object();
 
     const uint value = params["value"].get<uint>();
     bool changed = false;
 
     // same driver calls as GPIO_ACTION PORT_WRITE
-    if (gpio->pin_mode == OUTPUT)
+    if (gpio.pin_mode == OUTPUT)
     {
-        changed = (gpio->pin_value != value);
-        m_gpio_driver.writePin(gpio->pin_number, value);
+        changed = (gpio.pin_value != value);
+        m_gpio_driver.writePin(gpio.pin_number, value, CAUSE_INVOKE);
     }
-    else if (gpio->pin_mode == PWM_OUTPUT)
+    else if (gpio.pin_mode == PWM_OUTPUT)
     {
         if (!params.contains("pwm"))
         {
-            err = "pin " + gpio->pin_name + " is PWM: 'pwm' width is required";
+            err = "pin " + gpio.pin_name + " is PWM: 'pwm' width is required";
             return Json_de::object();
         }
         const uint pwm_width = params["pwm"].get<uint>();
-        changed = (gpio->pin_pwm_width != pwm_width);
-        m_gpio_driver.writePWM(gpio->pin_number, value, pwm_width);
+        changed = (gpio.pin_pwm_width != pwm_width);
+        m_gpio_driver.writePWM(gpio.pin_number, value, pwm_width, CAUSE_INVOKE);
     }
     else
     {
-        err = "pin " + std::to_string(gpio->pin_number) + " is not an output";
+        err = "pin " + std::to_string(gpio.pin_number) + " is not an output";
         return Json_de::object();
     }
 
     if (changed)
     {
+        // refresh the copy with the written state
+        m_gpio_driver.getGPIOCopyByNumber(gpio.pin_number, gpio);
+
         // GCS status as the legacy path does, and the capability state now
-        CGPIO_Facade::getInstance().API_sendSingleGPIOStatus("", *gpio, false);
+        CGPIO_Facade::getInstance().API_sendSingleGPIOStatus("", gpio, false);
         publishPinStateChanges();
     }
 
-    return {{"pin", gpioStateKey(*gpio)}, {"value", gpioStateValue(*gpio)}};
+    return {{"pin", gpioStateKey(gpio)}, {"value", gpioStateValue(gpio)}};
 }
 
 
 Json_de de::gpio::CGPIOMain::invokeRead (const Json_de& params, std::string& err)
 {
-    const GPIO* gpio = resolvePin(params["pin"], err);
-    if (gpio == nullptr) return Json_de::object();
+    GPIO gpio;
+    if (!resolvePin(params["pin"], gpio, err)) return Json_de::object();
 
-    if (gpio->pin_mode != INPUT)
+    if (gpio.pin_mode != INPUT)
     {
         // outputs report the last written value
-        return {{"value", gpioStateValue(*gpio)}};
+        return {{"value", gpioStateValue(gpio)}};
     }
 
-    return {{"value", m_gpio_driver.readPin(gpio->pin_number)}};
+    return {{"value", m_gpio_driver.readPin(gpio.pin_number)}};
 }
 
 
@@ -230,8 +241,8 @@ Json_de de::gpio::CGPIOMain::invokeRelease (std::string& err)
     payloadRunRelease(cfg, [this, &cfg](uint v)
     {
         std::lock_guard<std::mutex> lock(m_write_lock);
-        if (cfg.pwm) m_gpio_driver.writePWM(cfg.pin_number, cfg.pwm_freq, v);
-        else         m_gpio_driver.writePin(cfg.pin_number, v);
+        if (cfg.pwm) m_gpio_driver.writePWM(cfg.pin_number, cfg.pwm_freq, v, CAUSE_RELEASE);
+        else         m_gpio_driver.writePin(cfg.pin_number, v, CAUSE_RELEASE);
     });
 
     m_releasing = false;

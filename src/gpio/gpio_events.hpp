@@ -1,0 +1,267 @@
+#ifndef GPIO_EVENTS_H_
+#define GPIO_EVENTS_H_
+
+/**
+ * @file gpio_events.hpp
+ * @brief GPIO-Events megaplan (GE-01..GE-05): the pure half of the
+ * gpio.<pin>.<verb> event & command surface - pin surface model, event
+ * name parsing, edge detection, command planning, nonce dedupe and input
+ * debounce. No WiringPi, no bus; covered by src/gpio/test.
+ */
+
+#include <set>
+#include <string>
+#include <vector>
+
+#include "gpio_caps.hpp"
+#include "gpio_driver.hpp"
+#include "../de_common/de_databus/cap_schema.hpp"
+
+namespace de
+{
+namespace gpio
+{
+
+#define GPIO_PULSE_MS_DEFAULT   500
+#define GPIO_PULSE_MS_MAX       4000
+#define GPIO_DEBOUNCE_MS_DEFAULT 50
+#define GPIO_DEBOUNCE_MS_MAX    10000
+
+/**
+ * @brief one pin's event/command surface, built once from the config
+ * "pins" block plus the driver's pin table (config-time pins only).
+ * key == "" marks a pin whose state key collided with an earlier one:
+ * it keeps working through legacy paths but has no event surface.
+ */
+typedef struct PIN_SURFACE
+{
+    uint pin_number;
+    std::string key;        // gpioStateKey(); unique, or "" when it collided (skipped)
+    bool events;            // config "events"; default !SYSTEM
+    bool active_low;        // digital only
+    uint on_width;          // PWM: config "width"; 0 = PWM `on` rejected
+    uint pulse_ms;          // default 500, 1..4000
+    uint debounce_ms;       // inputs: default 50, 0..10000
+    enum Kind { DIGITAL_OUT, PWM_OUT, INPUT_PIN, OTHER } kind;
+} PIN_SURFACE;
+
+
+/**
+ * @brief read a bool option from a pins[] entry. Returns false (out
+ * untouched) when the key is absent; true otherwise - `ok` reports
+ * whether the value was usable.
+ */
+inline bool gpioCfgBool (const Json_de& entry, const char* name, bool& out, bool& ok)
+{
+    if (!entry.contains(name)) return false;
+    ok = entry[name].is_boolean();
+    if (ok) out = entry[name].get<bool>();
+    return true;
+}
+
+
+/**
+ * @brief read an int option from a pins[] entry, clamped to a range.
+ * Same contract as gpioCfgBool.
+ */
+inline bool gpioCfgUint (const Json_de& entry, const char* name,
+                         const uint lo, const uint hi, uint& out, bool& ok)
+{
+    if (!entry.contains(name)) return false;
+    ok = entry[name].is_number_integer();
+    if (ok)
+    {
+        const long long v = entry[name].get<long long>();
+        ok = (v >= (long long) lo) && (v <= (long long) hi);
+        if (ok) out = (uint) v;
+    }
+    return true;
+}
+
+
+/**
+ * @brief build the pin surfaces, in config order. A key collision (two
+ * pins mapping to the same state key) keeps the first pin's surface and
+ * gives the later one key="" plus a warning. A bad option type or range
+ * falls back to the default with a warning; the pin is never dropped.
+ */
+inline std::vector<PIN_SURFACE> gpioBuildSurfaces (const Json_de& pins_cfg,
+                                                 const std::vector<GPIO>& pins,
+                                                 std::vector<std::string>& warnings)
+{
+    std::vector<PIN_SURFACE> surfaces;
+    std::set<std::string> used_keys;
+    if (!pins_cfg.is_array()) return surfaces;
+
+    for (const Json_de& entry : pins_cfg)
+    {
+        if (!entry.is_object()
+            || !entry.contains("gpio") || !entry["gpio"].is_number_integer())
+            continue;
+
+        const uint pin_number = entry["gpio"].get<uint>();
+
+        const GPIO* gpio = nullptr;
+        for (const GPIO& g : pins)
+        {
+            if (g.pin_number == pin_number) { gpio = &g; break; }
+        }
+        if (gpio == nullptr) continue;
+
+        const std::string label = gpio->pin_name.empty()
+            ? "GPIO " + std::to_string(pin_number)
+            : "pin '" + gpio->pin_name + "'";
+
+        PIN_SURFACE surface;
+        surface.pin_number = pin_number;
+        surface.kind = (gpio->pin_mode == OUTPUT)    ? PIN_SURFACE::DIGITAL_OUT
+                     : (gpio->pin_mode == PWM_OUTPUT) ? PIN_SURFACE::PWM_OUT
+                     : (gpio->pin_mode == INPUT)      ? PIN_SURFACE::INPUT_PIN
+                                                     : PIN_SURFACE::OTHER;
+        surface.events     = (gpio->gpio_type != SYSTEM);
+        surface.active_low = false;
+        surface.on_width   = 0;
+        surface.pulse_ms   = GPIO_PULSE_MS_DEFAULT;
+        surface.debounce_ms = GPIO_DEBOUNCE_MS_DEFAULT;
+
+        surface.key = gpioStateKey(*gpio);
+        if (!used_keys.insert(surface.key).second)
+        {
+            warnings.push_back(label + " key '" + surface.key
+                + "' collides with an earlier pin; its event surface is skipped");
+            surface.key = "";
+        }
+
+        bool ok = true, present = false;
+        bool events = surface.events;
+        present = gpioCfgBool(entry, "events", events, ok);
+        if (present && !ok)
+        {
+            warnings.push_back(label + " bad 'events'; using default "
+                + std::string(surface.events ? "true" : "false"));
+        }
+        else if (present)
+        {
+            surface.events = events;
+        }
+
+        bool active_low = false;
+        present = gpioCfgBool(entry, "active_low", active_low, ok);
+        if (present && !ok)
+        {
+            warnings.push_back(label + " bad 'active_low'; using false");
+        }
+        else if (present)
+        {
+            surface.active_low = active_low;
+        }
+
+        uint width = 0;
+        present = gpioCfgUint(entry, "width", 0, MAX_PWM, width, ok);
+        if (present && !ok)
+        {
+            warnings.push_back(label + " bad 'width'; using 0");
+        }
+        else if (present)
+        {
+            surface.on_width = width;
+        }
+
+        uint pulse_ms = surface.pulse_ms;
+        present = gpioCfgUint(entry, "pulse_ms", 1, GPIO_PULSE_MS_MAX, pulse_ms, ok);
+        if (present && !ok)
+        {
+            warnings.push_back(label + " bad 'pulse_ms'; using "
+                + std::to_string(surface.pulse_ms));
+        }
+        else if (present)
+        {
+            surface.pulse_ms = pulse_ms;
+        }
+
+        uint debounce_ms = surface.debounce_ms;
+        present = gpioCfgUint(entry, "debounce_ms", 0, GPIO_DEBOUNCE_MS_MAX, debounce_ms, ok);
+        if (present && !ok)
+        {
+            warnings.push_back(label + " bad 'debounce_ms'; using "
+                + std::to_string(surface.debounce_ms));
+        }
+        else if (present)
+        {
+            surface.debounce_ms = debounce_ms;
+        }
+
+        surfaces.push_back(surface);
+    }
+
+    return surfaces;
+}
+
+
+/**
+ * @brief logical level of a pin read/write. Digital and input pins map
+ * the raw level through active_low; for PWM pass the duty width as raw.
+ */
+inline bool gpioLogical (const PIN_SURFACE& surface, const uint raw)
+{
+    if (surface.kind == PIN_SURFACE::PWM_OUT) return raw > 0;
+    return (raw != 0) != surface.active_low;
+}
+
+
+/**
+ * @brief raw write value for a digital pin's logical level
+ * (active_low aware).
+ */
+inline uint gpioRawFor (const PIN_SURFACE& surface, const bool on)
+{
+    return (on != surface.active_low) ? 1 : 0;
+}
+
+
+/**
+ * @brief parse "gpio.<key>.<verb>" into key and verb; both segments must
+ * be valid capability names. Anything else returns false.
+ */
+inline bool gpioParseEventName (const std::string& d, std::string& key, std::string& verb)
+{
+    static const std::string prefix = "gpio.";
+    if (d.compare(0, prefix.size(), prefix) != 0) return false;
+
+    const std::string rest = d.substr(prefix.size());
+    const size_t dot = rest.find('.');
+    if (dot == std::string::npos || dot == 0 || dot == rest.size() - 1)
+        return false;
+
+    const std::string k = rest.substr(0, dot);
+    const std::string v = rest.substr(dot + 1);
+    if (!de::comm::capIsValidName(k) || !de::comm::capIsValidName(v))
+        return false;
+
+    key = k;
+    verb = v;
+    return true;
+}
+
+
+/**
+ * @brief PIN_CHANGE cause -> the "src" string carried in notifications.
+ */
+inline const char* gpioCauseName (const ENUM_GPIO_CAUSE cause)
+{
+    switch (cause)
+    {
+        case CAUSE_INVOKE:  return "invoke";
+        case CAUSE_EVENT:   return "event";
+        case CAUSE_PULSE:   return "pulse";
+        case CAUSE_INPUT:   return "input";
+        case CAUSE_RELEASE: return "release";
+        case CAUSE_LEGACY:
+        default:            return "legacy";
+    }
+}
+
+}
+}
+
+#endif

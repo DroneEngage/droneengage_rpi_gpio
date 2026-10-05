@@ -1,7 +1,9 @@
 #ifndef GPIO_DRIVER_H_
 #define GPIO_DRIVER_H_
 
+#include <functional>
 #include <iostream>
+#include <mutex>
 #include <vector>
 
 #include "../de_common/helpers/json_nlohmann.hpp"
@@ -51,6 +53,35 @@ typedef struct GPIO{
     } GPIO;
 
 
+/**
+ * @brief which surface caused a pin change (reported to the observer and
+ * carried as "src" in gpio.* notifications).
+ */
+typedef enum {
+    CAUSE_LEGACY  = 0,
+    CAUSE_INVOKE  = 1,
+    CAUSE_EVENT   = 2,
+    CAUSE_PULSE   = 3,
+    CAUSE_INPUT   = 4,
+    CAUSE_RELEASE = 5
+} ENUM_GPIO_CAUSE;
+
+
+/**
+ * @brief one observed pin change, delivered after the driver lock is
+ * released (only when the stored value or width actually changed).
+ */
+typedef struct PIN_CHANGE{
+        uint pin;
+        uint old_value;
+        uint new_value;
+        uint old_width;
+        uint new_width;
+        uint mode;
+        ENUM_GPIO_CAUSE cause;
+    } PIN_CHANGE;
+
+
 class CGPIODriver
     {
         public:
@@ -92,15 +123,20 @@ class CGPIODriver
             void configurePort (const GPIO & gpio);
             void setPinMode (uint pin_number, uint pin_mode);
             int readPin (uint pin_number);
-            void writePin (uint pin_number, uint pin_value);
-            void writePWM(const uint pin_number, double freq, uint pin_pwm_width);
+            void writePin (uint pin_number, uint pin_value, ENUM_GPIO_CAUSE cause = CAUSE_LEGACY);
+            void writePWM(const uint pin_number, double freq, uint pin_pwm_width, ENUM_GPIO_CAUSE cause = CAUSE_LEGACY);
 
             const std::vector<GPIO> getGPIOStatus () const; 
 
             const GPIO* getGPIOByNumber (uint pin_number) const;
             const GPIO* getGPIOByName (const std::string& pin_name) const;
 
-            void changeGPIOByNumber (uint pin_number, uint pin_value, uint pin_pwm_width);
+            bool getGPIOCopyByNumber (uint pin_number, GPIO& out) const;
+            bool getGPIOCopyByName (const std::string& pin_name, GPIO& out) const;
+
+            void changeGPIOByNumber (uint pin_number, uint pin_value, uint pin_pwm_width, ENUM_GPIO_CAUSE cause = CAUSE_LEGACY);
+
+            void setChangeObserver (std::function<void(const PIN_CHANGE&)> observer);
             
             
         private:
@@ -113,7 +149,15 @@ class CGPIODriver
 
         private:
 
+            // guards m_gpio_array and friends; recursive because the
+            // public mutators call each other (configurePort -> writePin)
+            mutable std::recursive_mutex m_lock;
             std::vector<GPIO> m_gpio_array;
+
+            // set after init(); called outside m_lock with a copied change
+            std::function<void(const PIN_CHANGE&)> m_change_observer;
+            // configurePort/init never notify the observer
+            bool m_configuring = false;
 
             // Base clock frequency for Raspberry Pi PWM (adjust if different)
             const uint32_t baseClock = 19200000;

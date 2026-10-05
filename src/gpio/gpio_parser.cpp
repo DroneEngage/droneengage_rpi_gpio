@@ -91,9 +91,9 @@ void CGPIOParser::parseCommand(Json_de &andruav_message, const char *full_messag
                         {
                             gpio.pin_value = cmd["v"].get<int>();
                         }
-                        if (cmd.contains("n"))
+                        if (cmd.contains("n") && cmd["n"].is_string())
                         {
-                            gpio.pin_name = cmd["n"].get<int>();
+                            gpio.pin_name = cmd["n"].get<std::string>();
                         }
                         m_gpio_driver.configurePort (gpio);
 
@@ -118,17 +118,18 @@ void CGPIOParser::parseCommand(Json_de &andruav_message, const char *full_messag
                         const uint value = cmd["v"].get<int>();
                         
                         // Find the GPIO object
-                        const GPIO* gpio = nullptr;
+                        GPIO gpio;
+                        bool found = false;
                         if (cmd.contains("n")) {
                             // Priority for named GPIO
-                            gpio = m_gpio_driver.getGPIOByName(cmd["n"].get<std::string>());
+                            found = m_gpio_driver.getGPIOCopyByName(cmd["n"].get<std::string>(), gpio);
                         } else if (cmd.contains("p")) {
                             // Fallback to GPIO number
-                            gpio = m_gpio_driver.getGPIOByNumber(cmd["p"].get<uint>());
+                            found = m_gpio_driver.getGPIOCopyByNumber(cmd["p"].get<uint>(), gpio);
                         }
 
                         // Validate GPIO
-                        if (gpio == nullptr) return; // GPIO not found
+                        if (!found) return; // GPIO not found
 
 
                         // Determine if an event should be triggered
@@ -136,30 +137,34 @@ void CGPIOParser::parseCommand(Json_de &andruav_message, const char *full_messag
                         
                         
                         // Handle GPIO write based on mode
-                        if (gpio->pin_mode == OUTPUT) {
-                            if (gpio->pin_value != value) 
+                        if (gpio.pin_mode == OUTPUT) {
+                            if (gpio.pin_value != value) 
                             {
-                                if (gpio->pin_name != "power_led")
+                                if (gpio.pin_name != "power_led")
                                 {
                                     trigger_event = true;
                                 }
                             }
-                            m_gpio_driver.writePin(gpio->pin_number, value);
-                        } else if (gpio->pin_mode == PWM_OUTPUT) {
+                            m_gpio_driver.writePin(gpio.pin_number, value);
+                        } else if (gpio.pin_mode == PWM_OUTPUT) {
                             // PWM mode requires PWM width
                             if (!cmd.contains("d")) return;
 
                             const uint pwm_width = cmd["d"].get<uint>();
-                            if (gpio->pin_pwm_width != pwm_width) trigger_event = true;
+                            if (gpio.pin_pwm_width != pwm_width) trigger_event = true;
 
-                            m_gpio_driver.writePWM(gpio->pin_number, value, pwm_width);
+                            m_gpio_driver.writePWM(gpio.pin_number, value, pwm_width);
                         }
                         
 
                         // Send updated GPIO Status
                         if (trigger_event)
                         {
-                            CGPIO_Facade::getInstance().API_sendSingleGPIOStatus("", *gpio, false);
+                            GPIO updated;
+                            if (m_gpio_driver.getGPIOCopyByNumber(gpio.pin_number, updated))
+                            {
+                                CGPIO_Facade::getInstance().API_sendSingleGPIOStatus("", updated, false);
+                            }
                         }
                     }
                     break;
@@ -192,11 +197,10 @@ void CGPIOParser::parseCommand(Json_de &andruav_message, const char *full_messag
 
                     case TYPE_AndruavMessage_GPIO_STATUS:
                         if (cmd.contains("p")) {
-                            const GPIO* gpio = nullptr;
-                            gpio = m_gpio_driver.getGPIOByNumber(cmd["p"].get<uint>());
-                            if (gpio!= nullptr) 
+                            GPIO gpio;
+                            if (m_gpio_driver.getGPIOCopyByNumber(cmd["p"].get<uint>(), gpio))
                             {
-                                CGPIO_Facade::getInstance().API_sendSingleGPIOStatus("", *gpio, false);
+                                CGPIO_Facade::getInstance().API_sendSingleGPIOStatus("", gpio, false);
                                 break;
                             }
                             // if pin number is not found then send all GPIO status

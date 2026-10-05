@@ -108,6 +108,11 @@ void CGPIODriver::configurePort(const GPIO & gpio)
         return;
     }
 
+    std::lock_guard<std::recursive_mutex> lock(m_lock);
+
+    // (re)configuration is silent: no observer notifications from here
+    m_configuring = true;
+
     // remove node if exists from list.
     removeGPIOByNumber(gpio.pin_number);
 
@@ -127,6 +132,8 @@ void CGPIODriver::configurePort(const GPIO & gpio)
         writePWM(gpio.pin_number, gpio.pin_value, gpio.pin_pwm_width);
     }
 
+    m_configuring = false;
+
     
     // Output the values
     std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "Pin Number: " << _INFO_CONSOLE_BOLD_TEXT << gpio.pin_number 
@@ -139,6 +146,8 @@ void CGPIODriver::configurePort(const GPIO & gpio)
 
 bool CGPIODriver::init()
 {
+    std::lock_guard<std::recursive_mutex> lock(m_lock);
+
     m_gpio_array.clear();
 
 #ifndef TEST_MODE_NO_WIRINGPI_LINK
@@ -161,6 +170,8 @@ bool CGPIODriver::uninit()
 
 void CGPIODriver::setPinMode (uint pin_number, uint pin_mode)
 {
+    std::lock_guard<std::recursive_mutex> lock(m_lock);
+
     #ifdef DEBUG
     std::cout << _INFO_CONSOLE_TEXT << ":setPinMode:pin_number" << _LOG_CONSOLE_BOLD_TEXT << pin_number << _INFO_CONSOLE_TEXT << ":pin_mode:" << _LOG_CONSOLE_BOLD_TEXT << pin_mode << _NORMAL_CONSOLE_TEXT_ << std::endl;
     #endif
@@ -180,7 +191,9 @@ void CGPIODriver::setPinMode (uint pin_number, uint pin_mode)
 
 int CGPIODriver::readPin(uint pin_number)
 {
-    const GPIO* gpio = getGPIOByNumber (pin_number);
+    std::lock_guard<std::recursive_mutex> lock(m_lock);
+
+    const GPIO* gpio = _getGPIOByNumber (pin_number);
     
     if ((gpio == nullptr) || (gpio->pin_mode != INPUT))return -1;
     if (gpio) 
@@ -196,49 +209,115 @@ int CGPIODriver::readPin(uint pin_number)
     return 0;
 }
 
-void CGPIODriver::writePin(uint pin_number, uint pin_value)
+void CGPIODriver::writePin(uint pin_number, uint pin_value, ENUM_GPIO_CAUSE cause)
 {
-    const GPIO* gpio = getGPIOByNumber(pin_number);
-    if (gpio) 
+    uint pin_pwm_width;
     {
-        changeGPIOByNumber (pin_number, pin_value, gpio->pin_pwm_width);
-        
-        #ifdef DEBUG
-        std::cout << _INFO_CONSOLE_TEXT << ":writePin:" << _LOG_CONSOLE_BOLD_TEXT << pin_number << _INFO_CONSOLE_TEXT << ":pin_value:" << _LOG_CONSOLE_BOLD_TEXT << pin_value << _NORMAL_CONSOLE_TEXT_ << std::endl;
-        #endif
-        #ifndef TEST_MODE_NO_WIRINGPI_LINK
-        digitalWrite (pin_number, pin_value);
-        #endif
+        std::lock_guard<std::recursive_mutex> lock(m_lock);
+
+        const GPIO* gpio = _getGPIOByNumber(pin_number);
+        if (gpio == nullptr) return;
+        pin_pwm_width = gpio->pin_pwm_width;
     }
+
+    // outside m_lock: changeGPIOByNumber re-locks, and the observer it
+    // notifies must not run while the driver lock is held
+    changeGPIOByNumber (pin_number, pin_value, pin_pwm_width, cause);
+    
+    #ifdef DEBUG
+    std::cout << _INFO_CONSOLE_TEXT << ":writePin:" << _LOG_CONSOLE_BOLD_TEXT << pin_number << _INFO_CONSOLE_TEXT << ":pin_value:" << _LOG_CONSOLE_BOLD_TEXT << pin_value << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    #endif
+    #ifndef TEST_MODE_NO_WIRINGPI_LINK
+    digitalWrite (pin_number, pin_value);
+    #endif
 }
 
 
 const std::vector<GPIO> CGPIODriver::getGPIOStatus() const
 {
+    std::lock_guard<std::recursive_mutex> lock(m_lock);
+
     return m_gpio_array;
 }
 
 // Function to get GPIO record by pin_name
 const GPIO* CGPIODriver::getGPIOByName(const std::string& pin_name) const 
 {
+    std::lock_guard<std::recursive_mutex> lock(m_lock);
+
     return _getGPIOByName (pin_name);
 }
 
 // Function to get GPIO record by pin_number
 const GPIO* CGPIODriver::getGPIOByNumber(uint pin_number) const 
 {
-    
+    std::lock_guard<std::recursive_mutex> lock(m_lock);
+
     return _getGPIOByNumber (pin_number);
 }
 
 
-void CGPIODriver::changeGPIOByNumber (uint pin_number, uint pin_value, uint pin_pwm_width) 
+bool CGPIODriver::getGPIOCopyByName (const std::string& pin_name, GPIO& out) const
 {
-    GPIO* gpio = _getGPIOByNumber (pin_number);
-    if (gpio)
+    std::lock_guard<std::recursive_mutex> lock(m_lock);
+
+    const GPIO* gpio = _getGPIOByName (pin_name);
+    if (gpio == nullptr) return false;
+    out = *gpio;
+    return true;
+}
+
+
+bool CGPIODriver::getGPIOCopyByNumber (uint pin_number, GPIO& out) const
+{
+    std::lock_guard<std::recursive_mutex> lock(m_lock);
+
+    const GPIO* gpio = _getGPIOByNumber (pin_number);
+    if (gpio == nullptr) return false;
+    out = *gpio;
+    return true;
+}
+
+
+void CGPIODriver::setChangeObserver (std::function<void(const PIN_CHANGE&)> observer)
+{
+    std::lock_guard<std::recursive_mutex> lock(m_lock);
+
+    m_change_observer = observer;
+}
+
+
+void CGPIODriver::changeGPIOByNumber (uint pin_number, uint pin_value, uint pin_pwm_width, ENUM_GPIO_CAUSE cause) 
+{
+    PIN_CHANGE change;
+    bool changed = false;
     {
-        gpio->pin_value = pin_value;
-        gpio->pin_pwm_width = pin_pwm_width;
+        std::lock_guard<std::recursive_mutex> lock(m_lock);
+
+        GPIO* gpio = _getGPIOByNumber (pin_number);
+        if (gpio)
+        {
+            if (!m_configuring
+                && (gpio->pin_value != pin_value || gpio->pin_pwm_width != pin_pwm_width))
+            {
+                change.pin       = pin_number;
+                change.old_value = gpio->pin_value;
+                change.new_value = pin_value;
+                change.old_width = gpio->pin_pwm_width;
+                change.new_width = pin_pwm_width;
+                change.mode      = gpio->pin_mode;
+                change.cause     = cause;
+                changed = true;
+            }
+            gpio->pin_value = pin_value;
+            gpio->pin_pwm_width = pin_pwm_width;
+        }
+    }
+
+    // the observer runs outside the lock with a copied change
+    if (changed && m_change_observer)
+    {
+        m_change_observer(change);
     }
 }
 
@@ -288,10 +367,10 @@ void CGPIODriver::removeGPIOByNumber (uint pin_number)
     return ;
 }
 
-void CGPIODriver::writePWM(const uint pin_number, double freq, uint pin_pwm_width)
+void CGPIODriver::writePWM(const uint pin_number, double freq, uint pin_pwm_width, ENUM_GPIO_CAUSE cause)
 {
-    const GPIO* gpio = getGPIOByNumber(pin_number);
-    if (!gpio || gpio->pin_mode != PWM_OUTPUT) {
+    GPIO gpio;
+    if (!getGPIOCopyByNumber(pin_number, gpio) || gpio.pin_mode != PWM_OUTPUT) {
         std::cerr << _ERROR_CONSOLE_TEXT_ << "Error: Invalid pin " << pin_number << " or not configured for PWM output." << _NORMAL_CONSOLE_TEXT_ << std::endl;
         return;
     }
@@ -305,7 +384,7 @@ void CGPIODriver::writePWM(const uint pin_number, double freq, uint pin_pwm_widt
              // Turn PWM off completely if frequency is zero
              pwmWrite(pin_number, 0);
              #endif
-             changeGPIOByNumber(pin_number, 0.0, 0); // Update state
+             changeGPIOByNumber(pin_number, 0.0, 0, cause); // Update state
              std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "PWM turned OFF on Pin Number: " << _INFO_CONSOLE_BOLD_TEXT << pin_number << std::endl;
              return;
          } else {
@@ -417,7 +496,7 @@ void CGPIODriver::writePWM(const uint pin_number, double freq, uint pin_pwm_widt
     #endif
 
     // Update internal state tracking
-    changeGPIOByNumber (pin_number, freq, pin_pwm_width); // Store original requested values or actuals? Decide based on class needs. Storing requested here.
+    changeGPIOByNumber (pin_number, freq, pin_pwm_width, cause); // Store original requested values or actuals? Decide based on class needs. Storing requested here.
 
     // Success Output - showing actual calculated parameters might be more informative
     std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "PWM set on Pin: " << _INFO_CONSOLE_BOLD_TEXT << pin_number
