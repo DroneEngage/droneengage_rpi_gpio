@@ -1,0 +1,100 @@
+{ 
+  // A name and GUID for this module as multiple modules sometimes can be added.
+  "module_id": "GPIO", 
+  
+  // IP & Port Communication Module is listening to.
+  "s2s_udp_target_ip": "127.0.0.1",
+  "s2s_udp_target_port": "60000", 
+  // IP & Port of this module
+  "s2s_udp_listening_ip": "127.0.0.1", 
+  "s2s_udp_listening_port": "61026", 
+  "s2s_udp_packet_size": "8192",
+  
+
+  "pins":
+  [
+    /* GPIO-Mode
+    	INPUT			         0
+    	OUTPUT			       1
+    	PWM_OUTPUT		     2
+    	PWM_MS_OUTPUT	     8
+    	PWM_BAL_OUTPUT     9
+    	GPIO_CLOCK		     3
+    	SOFT_PWM_OUTPUT		 4
+    	SOFT_TONE_OUTPUT	 5
+    	PWM_TONE_OUTPUT		 6
+    	PM_OFF		         7   // to input / release line
+    
+
+      GPIO-Type
+      GENERIC            0
+      SYSTEM             1
+      
+
+    
+
+      {
+        "gpio": 7,            // mandatory
+        "mode": 1,            // mandatory
+        "value": 1,           // OPTIONAL and ignored if pin mode is input.
+        "name": "power_led",  // OPTIONAL
+      },
+
+      Event-surface keys (all OPTIONAL, per pin):
+
+        "events": false      // gates the pin's whole event surface: no
+                             // gpio.<pin>.went_on|went_off|changed
+                             // notifications and no gpio.<pin>.<verb>
+                             // event commands. Default true for GENERIC
+                             // pins; a SYSTEM pin (gpio_type: 1) defaults
+                             // to FALSE, so e.g. power_led emits nothing.
+                             // Does NOT gate the gpio.<pin> capability
+                             // action or PORT_WRITE.
+        "debounce_ms": 50    // INPUT pins: ms an edge must hold before it
+                             // counts. Default 50.
+        "pulse_ms": 500      // default duration of the "pulse" verb,
+                             // 1..4000. Default 500.
+        "active_low": false  // digital pins: logical ON drives the line
+                             // LOW (active-low relays). Default false.
+        // "width" on a PWM pin is also the remembered ON width ("on").
+    */
+    {
+      "gpio": 2,
+      "mode": 1,
+      "value": 1,
+      "gpio_type": 1,
+      "name": "power_led"
+    },
+    {
+      "gpio": 3,
+      "mode": 1,
+      "value": 1,
+      "name": "camera_flash"
+    },
+    {
+      "gpio": 18,
+      "mode": 2,
+      "value": 100,
+      "width": 1000
+    }
+  ]
+
+  /* Phase-3 "payload.release" (TASK-P3-05) - OPTIONAL. When present the
+     module advertises ns "payload" with a release {} action that pulses the
+     named pin: release value/width, wait pulse_ms (1..4000, default 1500),
+     back to rest. The pin must be in pins[] as an output.
+
+     digital pin:  "payload_release": { "name": "drop_relay", "release_value": 1, "rest_value": 0, "pulse_ms": 1500 }
+     PWM servo:    "payload_release": { "name": "drop_servo", "release_width": 102, "rest_width": 51, "pulse_ms": 1500 }
+
+     PWM widths are the module's duty scale 0..1024 (as in pins[].width),
+     not microseconds. For a 50 Hz servo ("value": 50): 1 ms ~ 51, 2 ms ~ 102.
+
+     de_mavlink can provide "payload" through the FC gripper instead
+     ("payload_provider": "fc_gripper"). Configure only one of them: when
+     both advertise, the communicator keeps the first and warns.
+  */
+}
+
+
+

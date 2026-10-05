@@ -39,6 +39,24 @@
         "value": 1,           // OPTIONAL and ignored if pin mode is input.
         "name": "power_led",  // OPTIONAL
       },
+
+      Event-surface keys (all OPTIONAL, per pin):
+
+        "events": false      // gates the pin's whole event surface: no
+                             // gpio.<pin>.went_on|went_off|changed
+                             // notifications and no gpio.<pin>.<verb>
+                             // event commands. Default true for GENERIC
+                             // pins; a SYSTEM pin (gpio_type: 1) defaults
+                             // to FALSE, so e.g. power_led emits nothing.
+                             // Does NOT gate the gpio.<pin> capability
+                             // action or PORT_WRITE.
+        "debounce_ms": 50    // INPUT pins: ms an edge must hold before it
+                             // counts. Default 50.
+        "pulse_ms": 500      // default duration of the "pulse" verb,
+                             // 1..4000. Default 500.
+        "active_low": false  // digital pins: logical ON drives the line
+                             // LOW (active-low relays). Default false.
+        // "width" on a PWM pin is also the remembered ON width ("on").
     */
     {
       "gpio": 2,

@@ -80,3 +80,16 @@ To compile on your laptop without linking to wiringpi you can use
 	    "name": "my_gpio"  // any custom gpio for any purpose.
     },
 
+**Event-surface keys** (all optional, per pin):
+
+    "events": false      // gates the pin's whole event surface: no
+                         // gpio.<pin>.went_on/went_off/changed notifications
+                         // and no gpio.<pin>.<verb> event commands.
+                         // Default is ON for a generic port and OFF for a
+                         // System Port (gpio_type: 1), so e.g. power_led
+                         // emits nothing. Does not block PORT_WRITE or the
+                         // gpio.<pin> capability action.
+    "debounce_ms": 50    // input pins: ms a change must hold before it counts.
+    "pulse_ms": 500      // default length of the "pulse" command (1..4000 ms).
+    "active_low": false  // ON drives the line LOW (active-low relays).
+
