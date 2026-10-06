@@ -95,5 +95,12 @@ To compile on your laptop without linking to wiringpi you can use
                          // already high at boot emits nothing and its first
                          // real change still counts.
     "pulse_ms": 500      // default length of the "pulse" command (1..4000 ms).
+                         // Any explicit write during a pulse wins: the
+                         // pulse skips its restore, whether the write
+                         // changed the level or not.
     "active_low": false  // ON drives the line LOW (active-low relays).
+
+PWM pins: "value" is the frequency (Hz) and is remembered — after a
+legacy PORT_WRITE off (v:0) a gpio.<pin>.on/set still finds it.
+"width" is also the remembered ON width used by "on".
 

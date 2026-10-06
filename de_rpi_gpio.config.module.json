@@ -51,12 +51,17 @@
                              // Does NOT gate the gpio.<pin> capability
                              // action or PORT_WRITE.
         "debounce_ms": 50    // INPUT pins: ms an edge must hold before it
-                             // counts. Default 50.
+                             // counts. Default 50. The first reading
+                             // after start is a baseline, stored
+                             // silently - no edge is emitted for it.
         "pulse_ms": 500      // default duration of the "pulse" verb,
-                             // 1..4000. Default 500.
+                             // 1..4000. Default 500. Any explicit write
+                             // during a pulse cancels its restore.
         "active_low": false  // digital pins: logical ON drives the line
                              // LOW (active-low relays). Default false.
         // "width" on a PWM pin is also the remembered ON width ("on").
+        // "value" on a PWM pin is the frequency - also remembered, so
+        // on/set still work after a legacy PORT_WRITE off (v:0).
     */
     {
       "gpio": 2,
