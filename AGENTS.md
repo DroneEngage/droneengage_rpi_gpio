@@ -1,4 +1,4 @@
-# AGENTS.md — drone_engage_rpi_gpio
+# AGENTS.md — droneengage_rpi_gpio
 
 DroneEngage RPi GPIO module (`de_rpi_gpio`). Controls Raspberry Pi GPIO
 ports as on/off outputs (LEDs, buzzer, motors, etc.) from the
