@@ -12,11 +12,13 @@
 
 #include <chrono>
 #include <functional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "gpio_driver.hpp"
+#include "../de_common/de_databus/cap_schema.hpp"
 
 namespace de
 {
@@ -58,15 +60,19 @@ inline bool gpioIsOutput (const GPIO& gpio)
 
 
 /**
- * @brief "payload_release" config block:
+ * @brief one "payload_release" bay (TASK-EV-PAY Part B). The config block
+ * is either one object (one bay, optional "key" default "main"):
  *   digital: { "name": "drop_relay", "release_value": 1, "rest_value": 0, "pulse_ms": 1500 }
  *   PWM:     { "name": "drop_servo", "release_width": 102, "rest_width": 51, "pulse_ms": 1500 }
+ * or an array of such objects, each carrying a "key":
+ *   [ { "key": "left",  "name": "drop_l", ... },
+ *     { "key": "right", "name": "drop_r", ... } ]
  * PWM widths use the driver's duty scale 0..MAX_PWM (1024), not
  * microseconds: at 50 Hz a 1 ms servo pulse is ~51 and 2 ms is ~102.
  */
 typedef struct PAYLOAD_RELEASE_CONFIG
 {
-    bool enabled = false;
+    std::string key = "main";  // payload.<key> action / .released fact
     std::string name;
     uint pin_number = 0;
     bool pwm = false;
@@ -78,17 +84,24 @@ typedef struct PAYLOAD_RELEASE_CONFIG
 
 
 /**
- * @brief parse the optional "payload_release" block against the configured
- * pins. Absent block -> enabled=false and true. Returns false (err set) when
- * the block is present but unusable; the payload advert is then skipped.
+ * @brief a bay "key" is a capability name and never "release" - the frozen
+ * action owns that name.
  */
-inline bool payloadParseConfig (const Json_de& config, const std::vector<GPIO>& pins,
-                                PAYLOAD_RELEASE_CONFIG& out, std::string& err)
+inline bool payloadValidBayKey (const std::string& key)
+{
+    return de::comm::capIsValidName(key) && key != "release";
+}
+
+
+/**
+ * @brief parse one payload_release object (the pin + pulse fields) into
+ * `out`; the bay key is handled by the caller. Returns false with err set
+ * when the pin is unusable.
+ */
+inline bool payloadParseBay (const Json_de& blk, const std::vector<GPIO>& pins,
+                             PAYLOAD_RELEASE_CONFIG& out, std::string& err)
 {
     out = PAYLOAD_RELEASE_CONFIG();
-    if (!config.contains("payload_release")) return true;
-
-    const Json_de& blk = config["payload_release"];
     if (!blk.is_object() || !blk.contains("name") || !blk["name"].is_string())
     {
         err = "payload_release needs a 'name' of a configured pin";
@@ -160,49 +173,196 @@ inline bool payloadParseConfig (const Json_de& config, const std::vector<GPIO>& 
         out.pulse_ms = pulse;
     }
 
-    out.enabled = true;
     return true;
 }
 
 
 /**
- * @brief TASK-EV-PAY: the pin named by payload_release is not a gpio
- * resource - it gets no event surface, no per-pin action and gpio
- * write/read reject it. Only payload.release (and the legacy,
- * permission-checked GPIO_ACTION path) drives it.
+ * @brief parse the optional "payload_release" block against the configured
+ * pins into the bay list. Absent block -> empty list and true (the
+ * provider stays off). Key problems (missing/invalid/reserved/duplicate)
+ * skip the bay with a warning; pin or field problems return false with
+ * err set - the payload advert is then skipped entirely.
  */
-inline bool gpioPinIsReserved (const GPIO& gpio, const std::string& reserved_pin)
+inline bool payloadParseConfig (const Json_de& config, const std::vector<GPIO>& pins,
+                                std::vector<PAYLOAD_RELEASE_CONFIG>& bays,
+                                std::vector<std::string>& warnings, std::string& err)
 {
-    return !reserved_pin.empty() && gpio.pin_name == reserved_pin;
+    bays.clear();
+    if (!config.contains("payload_release")) return true;
+
+    const Json_de& blk = config["payload_release"];
+
+    auto keyUsable = [&bays, &warnings](const Json_de& entry,
+                                        const std::string& label,
+                                        std::string& key) -> bool
+    {
+        if (!entry.contains("key") || !entry["key"].is_string())
+        {
+            warnings.push_back(label + " needs a string 'key'; skipped");
+            return false;
+        }
+        key = entry["key"].get<std::string>();
+        if (!payloadValidBayKey(key))
+        {
+            warnings.push_back(label + " key '" + key
+                + "' is not a usable bay name; skipped");
+            return false;
+        }
+        for (const PAYLOAD_RELEASE_CONFIG& bay : bays)
+        {
+            if (bay.key == key)
+            {
+                warnings.push_back(label + " key '" + key
+                    + "' collides with an earlier bay; skipped");
+                return false;
+            }
+        }
+        return true;
+    };
+
+    if (blk.is_object())
+    {
+        // single bay; the optional key defaults to "main"
+        std::string key = "main";
+        if (blk.contains("key"))
+        {
+            if (!blk["key"].is_string())
+            {
+                warnings.push_back("payload_release 'key' must be a string; "
+                    "payload provider off");
+                return true;
+            }
+            key = blk["key"].get<std::string>();
+        }
+        if (!payloadValidBayKey(key))
+        {
+            warnings.push_back("payload_release key '" + key
+                + "' is not a usable bay name; payload provider off");
+            return true;
+        }
+        PAYLOAD_RELEASE_CONFIG bay;
+        if (!payloadParseBay(blk, pins, bay, err)) return false;
+        bay.key = key;
+        bays.push_back(bay);
+        return true;
+    }
+
+    if (!blk.is_array())
+    {
+        err = "payload_release must be an object or an array of bay objects";
+        return false;
+    }
+
+    for (size_t i = 0; i < blk.size(); ++i)
+    {
+        const Json_de& entry = blk[i];
+        const std::string label =
+            "payload_release[" + std::to_string(i) + "]";
+        if (!entry.is_object())
+        {
+            warnings.push_back(label + " is not an object; skipped");
+            continue;
+        }
+        std::string key;
+        if (!keyUsable(entry, label, key)) continue;
+        PAYLOAD_RELEASE_CONFIG bay;
+        if (!payloadParseBay(entry, pins, bay, err)) return false;
+        bay.key = key;
+        bays.push_back(bay);
+    }
+    if (bays.empty())
+    {
+        warnings.push_back("payload_release produced no usable bay; "
+            "payload provider off");
+    }
+    return true;
 }
 
 
 /**
- * @brief ns "payload" advert (same shape as de_mavlink's fc_gripper provider).
+ * @brief TASK-EV-PAY: a pin named by a payload_release bay is not a gpio
+ * resource - it gets no event surface, no per-pin action and gpio
+ * write/read reject it. Only payload.release / payload.<bay> (and the
+ * legacy, permission-checked GPIO_ACTION path) drive it.
  */
-inline Json_de payloadBuildAdvert (const PAYLOAD_RELEASE_CONFIG& cfg, const std::string& ver)
+inline bool gpioPinIsReserved (const GPIO& gpio, const std::set<std::string>& reserved_pins)
 {
+    return reserved_pins.count(gpio.pin_name) > 0;
+}
+
+
+/**
+ * @brief ns "payload" advert (same shape as de_mavlink's fc_gripper
+ * provider). The frozen names stay byte-identical (release, released {t},
+ * armed_pin); EV-PAY adds one payload.<key> action per bay, the optional
+ * "bay" param on release and the optional "bay" field on released. The
+ * payload namespace has no command events.
+ */
+inline Json_de payloadBuildAdvert (const std::vector<PAYLOAD_RELEASE_CONFIG>& bays,
+                                   const std::string& ver)
+{
+    Json_de actions = Json_de::object();
+    Json_de release;
+    if (!bays.empty())
+    {
+        Json_de keys = Json_de::array();
+        for (const PAYLOAD_RELEASE_CONFIG& bay : bays) keys.push_back(bay.key);
+        release =
+        {
+            {"desc", bays.size() == 1
+                ? "pulse the release pin '" + bays.front().name + "' for "
+                    + std::to_string(bays.front().pulse_ms) + " ms"
+                : "pulse a release pin for its pulse_ms ('bay' picks which)"},
+            {"timeout_s", 5},
+            {"params", {
+                {"bay", {
+                    {"type", "enum"},
+                    {"values", keys},
+                    {"optional", true},
+                    {"default", bays.front().key},
+                    {"desc", "bay to release; default '" + bays.front().key + "'"}
+                }}
+            }}
+        };
+        for (const PAYLOAD_RELEASE_CONFIG& bay : bays)
+        {
+            actions[bay.key] =
+            {
+                {"desc", "release bay '" + bay.key + "': pulse pin '"
+                    + bay.name + "' for " + std::to_string(bay.pulse_ms) + " ms"},
+                {"timeout_s", 5}
+            };
+        }
+    }
+    else
+    {
+        release = {{"desc", "pulse the release pin"}, {"timeout_s", 5}};
+    }
+    actions["release"] = release;
+
     return
     {
         {"schema",  "de.cap/1"},
         {"ns",      "payload"},
         {"module",  "droneengage_rpi_gpio"},
         {"ver",     ver},
-        {"actions", {
-            {"release", {
-                {"desc", "pulse the release pin '" + cfg.name + "' for "
-                            + std::to_string(cfg.pulse_ms) + " ms"},
-                {"timeout_s", 5}
-            }}
-        }},
+        {"desc",    "facts: payload.released {t,bay?} and "
+                    "payload.<bay>.released {t,src} once per release; "
+                    "the payload namespace has no command events"},
+        {"actions", actions},
         {"events", {
             {"released", {
                 {"desc", "payload released"},
-                {"payload", {{"t", {{"type", "number"}, {"desc", "unix time, seconds"}}}}}
+                {"payload", {
+                    {"t",   {{"type", "number"}, {"desc", "unix time, seconds"}}},
+                    {"bay", {{"type", "string"}, {"optional", true},
+                             {"desc", "released bay key"}}}
+                }}
             }}
         }},
         {"state", {
-            {"armed_pin", {{"type", "string"}, {"desc", "release pin name"}}}
+            {"armed_pin", {{"type", "string"}, {"desc", "first bay's release pin name"}}}
         }}
     };
 }

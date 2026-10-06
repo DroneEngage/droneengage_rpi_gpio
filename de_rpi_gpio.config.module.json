@@ -92,6 +92,14 @@
      digital pin:  "payload_release": { "name": "drop_relay", "release_value": 1, "rest_value": 0, "pulse_ms": 1500 }
      PWM servo:    "payload_release": { "name": "drop_servo", "release_width": 102, "rest_width": 51, "pulse_ms": 1500 }
 
+     Multi-bay (TASK-EV-PAY): an array of the same objects, each with a
+     "key" (capability name, not "release"). Adds payload.<key> actions,
+     an optional "bay" param on release and payload.<key>.released facts;
+     every bay pin stays reserved from the generic gpio surfaces.
+
+     "payload_release": [ { "key": "left",  "name": "drop_left",  "release_value": 1, "rest_value": 0 },
+                          { "key": "right", "name": "drop_right", "release_value": 1, "rest_value": 0 } ]
+
      PWM widths are the module's duty scale 0..1024 (as in pins[].width),
      not microseconds. For a 50 Hz servo ("value": 50): 1 ms ~ 51, 2 ms ~ 102.
 

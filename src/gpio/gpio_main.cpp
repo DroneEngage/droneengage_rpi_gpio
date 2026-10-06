@@ -107,35 +107,44 @@ void de::gpio::CGPIOMain::setupCapabilities (const std::string& ver)
     const std::vector<GPIO> pins = m_gpio_driver.getGPIOStatus();
     const Json_de& jsonConfig = de::CConfigFile::getInstance().GetConfigJSON();
 
-    // the release pin is parsed first: an enabled payload.release
-    // reserves it from every gpio surface, action and invoke below
+    // the release pins are parsed first: every configured payload bay
+    // reserves its pin from every gpio surface, action and invoke below
     std::string err;
-    if (!payloadParseConfig(jsonConfig, pins, m_payload, err))
+    std::vector<std::string> payload_warnings;
+    if (!payloadParseConfig(jsonConfig, pins, m_payload_bays, payload_warnings, err))
     {
         std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "payload_release ignored: " << err << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        m_payload_bays.clear();
     }
-    m_reserved_pin = m_payload.enabled ? m_payload.name : "";
-    m_reserved_pin_key = "";
+    for (const std::string& warning : payload_warnings)
+    {
+        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "payload_release: " << warning << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    }
+    m_reserved_pins.clear();
+    m_reserved_pin_keys.clear();
+    for (const PAYLOAD_RELEASE_CONFIG& bay : m_payload_bays)
+    {
+        m_reserved_pins.insert(bay.name);
+    }
     for (const GPIO& gpio : pins)
     {
-        if (gpioPinIsReserved(gpio, m_reserved_pin))
+        if (gpioPinIsReserved(gpio, m_reserved_pins))
         {
-            m_reserved_pin_key = gpioStateKey(gpio);
-            break;
+            m_reserved_pin_keys.insert(gpioStateKey(gpio));
         }
     }
 
     std::vector<std::string> surface_warnings;
     m_surfaces = gpioBuildSurfaces(jsonConfig.value("pins", Json_de::array()), pins,
-                                 m_reserved_pin, surface_warnings);
+                                 m_reserved_pins, surface_warnings);
 
     std::vector<std::string> adverts;
-    Json_de gpio_advert = gpioBuildAdvert(pins, m_surfaces, m_reserved_pin, ver, surface_warnings);
+    Json_de gpio_advert = gpioBuildAdvert(pins, m_surfaces, m_reserved_pins, ver, surface_warnings);
     if (gpio_advert.dump().size() > CAP_ADVERT_MAX_BYTES - 256)
     {
         std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "gpio advert too large; per-pin actions dropped"
                   << _NORMAL_CONSOLE_TEXT_ << std::endl;
-        gpio_advert = gpioBuildAdvert(pins, {}, m_reserved_pin, ver, surface_warnings);
+        gpio_advert = gpioBuildAdvert(pins, {}, m_reserved_pins, ver, surface_warnings);
     }
     adverts.push_back(gpio_advert.dump());
 
@@ -144,9 +153,9 @@ void de::gpio::CGPIOMain::setupCapabilities (const std::string& ver)
         std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "gpio surface: " << warning << _NORMAL_CONSOLE_TEXT_ << std::endl;
     }
 
-    if (m_payload.enabled)
+    if (!m_payload_bays.empty())
     {
-        adverts.push_back(payloadBuildAdvert(m_payload, ver).dump());
+        adverts.push_back(payloadBuildAdvert(m_payload_bays, ver).dump());
     }
 
     CGPIO_Facade& facade = CGPIO_Facade::getInstance();
@@ -174,9 +183,10 @@ void de::gpio::CGPIOMain::setupCapabilities (const std::string& ver)
 
     m_caps_advertised = true;
 
-    if (m_payload.enabled)
+    if (!m_payload_bays.empty())
     {
-        facade.publishState("payload", {{"armed_pin", m_payload.name}}, true);
+        // armed_pin stays the first bay's pin (frozen state key)
+        facade.publishState("payload", {{"armed_pin", m_payload_bays.front().name}}, true);
     }
 }
 
@@ -252,7 +262,17 @@ Json_de de::gpio::CGPIOMain::onCapabilityInvoke (const std::string& id, const st
 
     if (ns == "gpio" && act == "write") return invokeWrite(params, err);
     if (ns == "gpio" && act == "read")  return invokeRead(params, err);
-    if (ns == "payload" && act == "release" && m_payload.enabled) return invokeRelease(err);
+    if (ns == "payload" && act == "release" && !m_payload_bays.empty())
+    {
+        return invokeRelease(params, err);
+    }
+    if (ns == "payload" && !m_payload_bays.empty())
+    {
+        for (const PAYLOAD_RELEASE_CONFIG& bay : m_payload_bays)
+        {
+            if (act == bay.key) return invokeReleaseBay(bay, err);
+        }
+    }
     if (ns == "gpio")
     {
         const PIN_SURFACE* surface = findSurfaceByKey(act);
@@ -261,9 +281,9 @@ Json_de de::gpio::CGPIOMain::onCapabilityInvoke (const std::string& id, const st
         {
             return invokePin(*surface, params, err);
         }
-        if (!m_reserved_pin_key.empty() && act == m_reserved_pin_key)
+        if (m_reserved_pin_keys.count(act))
         {
-            err = "pin '" + m_reserved_pin + "' is reserved for payload.release";
+            err = "pin '" + act + "' is reserved for payload.release";
             return Json_de::object();
         }
     }
@@ -292,9 +312,9 @@ bool de::gpio::CGPIOMain::resolvePin (const Json_de& pin, GPIO& gpio, std::strin
         err = "unknown pin " + pin.dump();
         return false;
     }
-    if (gpioPinIsReserved(gpio, m_reserved_pin))
+    if (gpioPinIsReserved(gpio, m_reserved_pins))
     {
-        err = "pin '" + m_reserved_pin + "' is reserved for payload.release";
+        err = "pin '" + gpio.pin_name + "' is reserved for payload.release";
         return false;
     }
     return true;
@@ -378,33 +398,78 @@ Json_de de::gpio::CGPIOMain::invokeRead (const Json_de& params, std::string& err
 
 
 /**
- * @brief release pulse. Runs on the invoke worker thread (never the receive
- * thread); the result goes out after the pin is back at rest.
+ * @brief payload.release {bay?}: absent "bay" picks the first bay
+ * (the schema default fills it upstream; an unknown name is an error).
  */
-Json_de de::gpio::CGPIOMain::invokeRelease (std::string& err)
+Json_de de::gpio::CGPIOMain::invokeRelease (const Json_de& params, std::string& err)
 {
-    const PAYLOAD_RELEASE_CONFIG cfg = m_payload;
-    if (!pinBusyAcquire(cfg.pin_number))
+    std::string key;
+    if (params.contains("bay"))
+    {
+        if (!params["bay"].is_string())
+        {
+            err = "payload.release 'bay' must be a string";
+            return Json_de::object();
+        }
+        key = params["bay"].get<std::string>();
+    }
+
+    const PAYLOAD_RELEASE_CONFIG* bay = nullptr;
+    if (key.empty())
+    {
+        bay = &m_payload_bays.front();
+    }
+    else
+    {
+        for (const PAYLOAD_RELEASE_CONFIG& b : m_payload_bays)
+        {
+            if (b.key == key) { bay = &b; break; }
+        }
+        if (bay == nullptr)
+        {
+            err = "unknown bay '" + key + "'";
+            return Json_de::object();
+        }
+    }
+    return invokeReleaseBay(*bay, err);
+}
+
+
+/**
+ * @brief release pulse of one bay. Runs on the invoke worker thread (never
+ * the receive thread); the result goes out after the pin is back at rest.
+ * A successful release fires payload.released {t,bay} and
+ * payload.<bay>.released {t,src:"invoke"}.
+ */
+Json_de de::gpio::CGPIOMain::invokeReleaseBay (const PAYLOAD_RELEASE_CONFIG& bay,
+                                               std::string& err)
+{
+    // per-pin busy: two bays may pulse at once, one pin never twice
+    if (!pinBusyAcquire(bay.pin_number))
     {
         err = "release already in progress";
         return Json_de::object();
     }
 
-    payloadRunRelease(cfg, [this, &cfg](uint v)
+    payloadRunRelease(bay, [this, &bay](uint v)
     {
         std::lock_guard<std::mutex> lock(m_write_lock);
-        if (cfg.pwm) m_gpio_driver.writePWM(cfg.pin_number, cfg.pwm_freq, v, CAUSE_RELEASE);
-        else         m_gpio_driver.writePin(cfg.pin_number, v, CAUSE_RELEASE);
+        if (bay.pwm) m_gpio_driver.writePWM(bay.pin_number, bay.pwm_freq, v, CAUSE_RELEASE);
+        else         m_gpio_driver.writePin(bay.pin_number, v, CAUSE_RELEASE);
     });
 
-    pinBusyRelease(cfg.pin_number);
+    pinBusyRelease(bay.pin_number);
 
     const double t = get_time_usec() / 1000000.0;
-    CGPIO_Facade::getInstance().fireEvent("payload", "released", {{"t", t}});
-    std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "payload.release: pulsed " << cfg.name
-              << " for " << cfg.pulse_ms << " ms" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    CGPIO_Facade& facade = CGPIO_Facade::getInstance();
+    facade.fireEvent("payload", "released", {{"t", t}, {"bay", bay.key}});
+    facade.fireEvent("payload", bay.key + ".released",
+                     {{"t", t}, {"src", "invoke"}});
+    std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "payload.release: pulsed " << bay.name
+              << " (bay " << bay.key << ") for " << bay.pulse_ms << " ms"
+              << _NORMAL_CONSOLE_TEXT_ << std::endl;
 
-    return {{"released", true}, {"t", t}};
+    return {{"released", true}, {"t", t}, {"bay", bay.key}};
 }
 
 
@@ -540,7 +605,7 @@ void de::gpio::CGPIOMain::onEventCommand (const Json_de& cmd)
     if (surface == nullptr)
     {
         logEventOnce(key, verb,
-                     (!m_reserved_pin_key.empty() && key == m_reserved_pin_key)
+                     m_reserved_pin_keys.count(key)
                          ? "pin reserved for payload.release"
                          : "unknown pin");
         return;
@@ -744,8 +809,8 @@ void de::gpio::CGPIOMain::publishPinStateChanges ()
     Json_de now = Json_de::object();
     for (const GPIO& gpio : m_gpio_driver.getGPIOStatus())
     {
-        // the release pin is not a gpio resource (TASK-EV-PAY)
-        if (gpioPinIsReserved(gpio, m_reserved_pin)) continue;
+        // the release pins are not gpio resources (TASK-EV-PAY)
+        if (gpioPinIsReserved(gpio, m_reserved_pins)) continue;
 
         if (gpioIsOutput(gpio))
         {

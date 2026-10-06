@@ -117,13 +117,13 @@ inline bool gpioCfgUint (const Json_de& entry, const char* name,
  * pins mapping to the same state key) keeps the first pin's surface and
  * gives the later one key="" plus a warning. A bad option type or range
  * falls back to the default with a warning; the pin is never dropped.
- * reserved_pin (the payload.release pin name, "" when none) strips the
- * surface key and forces events off - an explicit events:true on it is
- * overridden with a warning (TASK-EV-PAY).
+ * reserved_pins (the payload_release bay pin names, empty when none)
+ * strips the surface key and forces events off - an explicit events:true
+ * on one is overridden with a warning (TASK-EV-PAY).
  */
 inline std::vector<PIN_SURFACE> gpioBuildSurfaces (const Json_de& pins_cfg,
                                                  const std::vector<GPIO>& pins,
-                                                 const std::string& reserved_pin,
+                                                 const std::set<std::string>& reserved_pins,
                                                  std::vector<std::string>& warnings)
 {
     std::vector<PIN_SURFACE> surfaces;
@@ -148,7 +148,7 @@ inline std::vector<PIN_SURFACE> gpioBuildSurfaces (const Json_de& pins_cfg,
         const std::string label = gpio->pin_name.empty()
             ? "GPIO " + std::to_string(pin_number)
             : "pin '" + gpio->pin_name + "'";
-        const bool reserved = gpioPinIsReserved(*gpio, reserved_pin);
+        const bool reserved = gpioPinIsReserved(*gpio, reserved_pins);
 
         PIN_SURFACE surface;
         surface.pin_number = pin_number;
@@ -393,13 +393,13 @@ typedef struct WRITE_OP
  * name (-> n) or a GPIO number (-> p); names are listed in its desc since an
  * enum cannot also accept numbers. Per-pin do actions (GE-04) are added
  * for every surfaced output pin; pass an empty surfaces vector for the
- * base advert (the too-large fallback). The reserved payload.release pin
- * ("" when none) stays out of the pin names and the state block
+ * base advert (the too-large fallback). The reserved payload_release pins
+ * (empty set when none) stay out of the pin names and the state block
  * (TASK-EV-PAY).
  */
 inline Json_de gpioBuildAdvert (const std::vector<GPIO>& pins,
                                 const std::vector<PIN_SURFACE>& surfaces,
-                                const std::string& reserved_pin,
+                                const std::set<std::string>& reserved_pins,
                                 const std::string& ver,
                                 std::vector<std::string>& warnings)
 {
@@ -407,7 +407,7 @@ inline Json_de gpioBuildAdvert (const std::vector<GPIO>& pins,
     Json_de state = Json_de::object();
     for (const GPIO& gpio : pins)
     {
-        if (gpioPinIsReserved(gpio, reserved_pin)) continue;
+        if (gpioPinIsReserved(gpio, reserved_pins)) continue;
         if (!gpio.pin_name.empty())
         {
             if (!names.empty()) names += ", ";

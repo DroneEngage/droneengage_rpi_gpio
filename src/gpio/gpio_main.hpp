@@ -110,7 +110,8 @@ namespace gpio
             bool resolvePin (const Json_de& pin, GPIO& gpio, std::string& err) const;
             Json_de invokeWrite (const Json_de& params, std::string& err);
             Json_de invokeRead (const Json_de& params, std::string& err);
-            Json_de invokeRelease (std::string& err);
+            Json_de invokeRelease (const Json_de& params, std::string& err);
+            Json_de invokeReleaseBay (const PAYLOAD_RELEASE_CONFIG& bay, std::string& err);
             Json_de invokePin (const PIN_SURFACE& surface, const Json_de& params, std::string& err);
             void publishPinStateChanges ();
             void pollInputs ();
@@ -172,12 +173,14 @@ namespace gpio
             std::atomic<bool> m_stopping {false};
             // serializes invoke writes and the release pulse
             std::mutex m_write_lock;
-            PAYLOAD_RELEASE_CONFIG m_payload;
-            // TASK-EV-PAY: the release pin name ("" when no release is
-            // configured) and the surface key it would have had - both
-            // checked by the invoke and event-command guards
-            std::string m_reserved_pin;
-            std::string m_reserved_pin_key;
+            // TASK-EV-PAY Part B: the configured payload bays
+            // (payload_release object or array); empty = provider off
+            std::vector<PAYLOAD_RELEASE_CONFIG> m_payload_bays;
+            // TASK-EV-PAY: every bay's release pin name (empty when no
+            // release is configured) and the surface keys they would have
+            // had - both checked by the invoke and event-command guards
+            std::set<std::string> m_reserved_pins;
+            std::set<std::string> m_reserved_pin_keys;
             // last published gpio state (only changed keys go out)
             std::mutex m_state_lock;
             Json_de m_last_state = Json_de::object();
