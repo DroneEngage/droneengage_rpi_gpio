@@ -139,7 +139,7 @@ namespace gpio
             std::mutex m_log_once_lock;
             std::set<std::string> m_log_once;
             // per-pin in-flight flag (event pulses + payload.release share it)
-            // and write generation bumped by every non-pulse change
+            // and write generation bumped by every non-pulse write
             std::mutex m_pulse_lock;
             std::map<uint, bool> m_pin_busy;
             std::map<uint, uint64_t> m_pin_gen;

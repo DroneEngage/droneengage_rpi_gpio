@@ -154,8 +154,10 @@ void de::gpio::CGPIOMain::setupCapabilities (const std::string& ver)
 
 
 /**
- * @brief driver observer: edge notifications for surfaced pins, then the
- * state publish. Runs outside the driver lock on the writer's thread.
+ * @brief driver observer: every non-configuration write bumps the pin's
+ * generation; edge notifications for surfaced pins and the state publish
+ * follow only on a real change. Runs outside the driver lock on the
+ * writer's thread.
  */
 void de::gpio::CGPIOMain::onPinChange (const PIN_CHANGE& change)
 {
@@ -166,6 +168,8 @@ void de::gpio::CGPIOMain::onPinChange (const PIN_CHANGE& change)
         std::lock_guard<std::mutex> lock(m_pulse_lock);
         m_pin_gen[change.pin]++;
     }
+
+    if (!change.changed) return;
 
     const PIN_SURFACE* surface = findSurfaceByPin(change.pin);
     if ((surface != nullptr) && !surface->key.empty() && surface->events)
@@ -572,7 +576,7 @@ void de::gpio::CGPIOMain::runPulse (const PIN_SURFACE surface, const uint pulse_
     {
         std::lock_guard<std::mutex> lock(m_write_lock);
         std::lock_guard<std::mutex> plock(m_pulse_lock);
-        if (m_pin_gen[surface.pin_number] == generation)
+        if (gpioPulseShouldRestore(generation, m_pin_gen[surface.pin_number]))
         {
             m_gpio_driver.writePin(surface.pin_number, restore_raw, CAUSE_PULSE);
         }

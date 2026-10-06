@@ -2,7 +2,8 @@
  * @file test_gpio_events.cpp
  * @brief GPIO-Events megaplan: pin surface model (keys, gating, polarity),
  *        gpio.<key>.<verb> name parsing, edge rules, command planning,
- *        nonce dedupe and input debounce. Pure logic, no WiringPi, no bus.
+ *        nonce dedupe, input debounce and the pulse-restore rule. Pure
+ *        logic, no WiringPi, no bus.
  */
 
 #include <iostream>
@@ -202,6 +203,7 @@ static PIN_CHANGE mkChange (uint pin, uint mode, uint old_value, uint new_value,
     c.old_value = old_value; c.new_value = new_value;
     c.old_width = old_width; c.new_width = new_width;
     c.cause = cause;
+    c.changed = (new_value != old_value) || (new_width != old_width);
     return c;
 }
 
@@ -226,6 +228,15 @@ static void testEdgeEvents ()
     // no-op write: nothing
     CHECK(gpioEdgeEvents(digital, mkChange(3, OUTPUT, 1, 1, 0, 0)).empty(),
           "digital no-op write emits nothing");
+
+    // GF-04: the observer now also sees writes that changed nothing
+    // (changed=false); they must produce no events
+    {
+        const PIN_CHANGE noop = mkChange(3, OUTPUT, 1, 1, 0, 0, CAUSE_INVOKE);
+        CHECK(!noop.changed, "no-op write is flagged changed=false");
+        CHECK(gpioEdgeEvents(digital, noop).empty(),
+              "changed=false yields no events");
+    }
 
     // active_low: physical 1->0 is a logical went_on
     {
@@ -461,6 +472,14 @@ static void testDebounce ()
     }
 }
 
+static void testPulseRestore ()
+{
+    // GF-04: a pulse restores only when the pin generation is untouched;
+    // any non-pulse write - even a same-level no-op - bumps it
+    CHECK(gpioPulseShouldRestore(3, 3), "equal generations -> restore");
+    CHECK(!gpioPulseShouldRestore(3, 4), "bumped generation -> no restore");
+}
+
 int main ()
 {
     testBuildSurfaces();
@@ -471,6 +490,7 @@ int main ()
     testPlanCommand();
     testPinActionsAdvert();
     testDebounce();
+    testPulseRestore();
 
     if (failures == 0) std::cout << "test_gpio_events: all passed" << std::endl;
     return failures == 0 ? 0 : 1;

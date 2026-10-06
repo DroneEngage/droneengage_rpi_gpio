@@ -68,8 +68,9 @@ typedef enum {
 
 
 /**
- * @brief one observed pin change, delivered after the driver lock is
- * released (only when the stored value or width actually changed).
+ * @brief one observed pin write, delivered after the driver lock is
+ * released for every non-configuration write - `changed` reports
+ * whether the stored value or width actually changed.
  */
 typedef struct PIN_CHANGE{
         uint pin;
@@ -79,6 +80,7 @@ typedef struct PIN_CHANGE{
         uint new_width;
         uint mode;
         ENUM_GPIO_CAUSE cause;
+        bool changed;
     } PIN_CHANGE;
 
 

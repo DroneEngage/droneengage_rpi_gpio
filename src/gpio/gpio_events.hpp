@@ -557,6 +557,16 @@ inline std::optional<WRITE_OP> gpioPlanCommand (const PIN_SURFACE& surface,
 
 
 /**
+ * @brief a pulse restores only when no non-pulse write touched the pin
+ * in between: equal generations mean nothing interrupted it (GF-04).
+ */
+inline bool gpioPulseShouldRestore (const uint64_t gen_at_assert, const uint64_t gen_now)
+{
+    return gen_at_assert == gen_now;
+}
+
+
+/**
  * @brief feed one raw input sample. The first sample returns
  * DEBOUNCE_BASELINE with the stable level set (stored silently, not an
  * edge); a new level must hold for debounce_ms (0 = immediate) before it
