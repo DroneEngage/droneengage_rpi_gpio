@@ -136,6 +136,10 @@ class CGPIODriver
 
             void changeGPIOByNumber (uint pin_number, uint pin_value, uint pin_pwm_width, ENUM_GPIO_CAUSE cause = CAUSE_LEGACY);
 
+            /// set a pin's stored value/width without notifying the observer
+            /// (input baselines; same silence rule as configurePort)
+            void seedGPIOByNumber (uint pin_number, uint pin_value, uint pin_pwm_width);
+
             void setChangeObserver (std::function<void(const PIN_CHANGE&)> observer);
             
             

@@ -584,9 +584,10 @@ void de::gpio::CGPIOMain::runPulse (const PIN_SURFACE surface, const uint pulse_
 
 
 /**
- * @brief poll the configured input pins every scheduler tick: a debounced
- * edge goes through changeGPIOByNumber (CAUSE_INPUT), so the same table,
- * observer and state publish serve inputs exactly like writes.
+ * @brief poll the configured input pins every scheduler tick: the first
+ * sample seeds the driver silently (seedGPIOByNumber, no observer), a
+ * debounced edge goes through changeGPIOByNumber (CAUSE_INPUT), so the
+ * same table, observer and state publish serve inputs exactly like writes.
  */
 void de::gpio::CGPIOMain::pollInputs ()
 {
@@ -600,10 +601,21 @@ void de::gpio::CGPIOMain::pollInputs ()
         const int raw = m_gpio_driver.readPin(surface.pin_number);
         if (raw < 0) continue;
 
-        if (gpioDebounce(surface.debounce, raw, now_ms, surface.debounce_ms))
+        switch (gpioDebounce(surface.debounce, raw, now_ms, surface.debounce_ms))
         {
-            m_gpio_driver.changeGPIOByNumber(surface.pin_number,
-                                             surface.debounce.stable, 0, CAUSE_INPUT);
+            case DEBOUNCE_BASELINE:
+                m_gpio_driver.seedGPIOByNumber(surface.pin_number,
+                                               surface.debounce.stable, 0);
+                break;
+
+            case DEBOUNCE_EDGE:
+                m_gpio_driver.changeGPIOByNumber(surface.pin_number,
+                                                 surface.debounce.stable, 0, CAUSE_INPUT);
+                break;
+
+            case DEBOUNCE_NONE:
+            default:
+                break;
         }
     }
 }

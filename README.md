@@ -90,6 +90,10 @@ To compile on your laptop without linking to wiringpi you can use
                          // emits nothing. Does not block PORT_WRITE or the
                          // gpio.<pin> capability action.
     "debounce_ms": 50    // input pins: ms a change must hold before it counts.
+                         // The first reading after start is the baseline,
+                         // not an edge: it is stored silently, so an input
+                         // already high at boot emits nothing and its first
+                         // real change still counts.
     "pulse_ms": 500      // default length of the "pulse" command (1..4000 ms).
     "active_low": false  // ON drives the line LOW (active-low relays).
 

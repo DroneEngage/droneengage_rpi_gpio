@@ -45,6 +45,18 @@ typedef struct DEBOUNCE
 
 
 /**
+ * @brief what one debounced input sample produced (GF-03): NONE is no
+ * change, BASELINE is the first sample that seeded the stable level
+ * (stored silently, not an edge), EDGE is a debounced stable change.
+ */
+typedef enum {
+    DEBOUNCE_NONE     = 0,
+    DEBOUNCE_BASELINE = 1,
+    DEBOUNCE_EDGE     = 2
+} ENUM_DEBOUNCE_RESULT;
+
+
+/**
  * @brief one pin's event/command surface, built once from the config
  * "pins" block plus the driver's pin table (config-time pins only).
  * key == "" marks a pin whose state key collided with an earlier one:
@@ -545,12 +557,13 @@ inline std::optional<WRITE_OP> gpioPlanCommand (const PIN_SURFACE& surface,
 
 
 /**
- * @brief feed one raw input sample; returns true when the debounced
- * stable level changed. The first sample sets the baseline silently;
- * a new level must hold for debounce_ms (0 = immediate).
+ * @brief feed one raw input sample. The first sample returns
+ * DEBOUNCE_BASELINE with the stable level set (stored silently, not an
+ * edge); a new level must hold for debounce_ms (0 = immediate) before it
+ * returns DEBOUNCE_EDGE.
  */
-inline bool gpioDebounce (DEBOUNCE& debounce, const int raw,
-                          const uint64_t now_ms, const uint debounce_ms)
+inline ENUM_DEBOUNCE_RESULT gpioDebounce (DEBOUNCE& debounce, const int raw,
+                                          const uint64_t now_ms, const uint debounce_ms)
 {
     const int level = (raw != 0) ? 1 : 0;
 
@@ -559,13 +572,13 @@ inline bool gpioDebounce (DEBOUNCE& debounce, const int raw,
         debounce.stable = level;
         debounce.candidate = -1;
         debounce.since_ms = now_ms;
-        return false;
+        return DEBOUNCE_BASELINE;
     }
 
     if (level == debounce.stable)
     {
         debounce.candidate = -1;
-        return false;
+        return DEBOUNCE_NONE;
     }
 
     if (level != debounce.candidate)
@@ -574,11 +587,11 @@ inline bool gpioDebounce (DEBOUNCE& debounce, const int raw,
         debounce.since_ms = now_ms;
     }
 
-    if (debounce_ms > 0 && now_ms - debounce.since_ms < debounce_ms) return false;
+    if (debounce_ms > 0 && now_ms - debounce.since_ms < debounce_ms) return DEBOUNCE_NONE;
 
     debounce.stable = level;
     debounce.candidate = -1;
-    return true;
+    return DEBOUNCE_EDGE;
 }
 
 

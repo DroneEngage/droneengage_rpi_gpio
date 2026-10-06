@@ -386,6 +386,19 @@ void CGPIODriver::changeGPIOByNumber (uint pin_number, uint pin_value, uint pin_
     }
 }
 
+
+void CGPIODriver::seedGPIOByNumber (uint pin_number, uint pin_value, uint pin_pwm_width)
+{
+    std::lock_guard<std::recursive_mutex> lock(m_lock);
+
+    GPIO* gpio = _getGPIOByNumber (pin_number);
+    if (gpio)
+    {
+        gpio->pin_value = pin_value;
+        gpio->pin_pwm_width = pin_pwm_width;
+    }
+}
+
 GPIO* CGPIODriver::_getGPIOByName (const std::string& pin_name) const
 {
     #ifdef DEBUG

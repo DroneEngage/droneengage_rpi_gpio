@@ -422,14 +422,17 @@ static void testPinActionsAdvert ()
 
 static void testDebounce ()
 {
-    // first sample sets the baseline silently
+    // first sample returns BASELINE with stable set; it is stored
+    // silently (seedGPIOByNumber), not an edge
     {
         DEBOUNCE d;
-        CHECK(!gpioDebounce(d, 1, 0, 50), "baseline high is silent");
-        CHECK(!gpioDebounce(d, 1, 10, 50), "same level stays silent");
+        CHECK(gpioDebounce(d, 1, 0, 50) == DEBOUNCE_BASELINE && d.stable == 1,
+              "first sample returns BASELINE with stable set");
+        CHECK(gpioDebounce(d, 1, 10, 50) == DEBOUNCE_NONE, "same level stays silent");
 
         DEBOUNCE d2;
-        CHECK(!gpioDebounce(d2, 0, 0, 50), "baseline low is silent");
+        CHECK(gpioDebounce(d2, 0, 0, 50) == DEBOUNCE_BASELINE && d2.stable == 0,
+              "baseline low is seeded too");
     }
 
     // a bounce shorter than debounce_ms is ignored; a hold produces
@@ -437,24 +440,24 @@ static void testDebounce ()
     {
         DEBOUNCE d;
         gpioDebounce(d, 0, 0, 50);              // baseline low
-        CHECK(!gpioDebounce(d, 1, 10, 50), "candidate not stable yet");
-        CHECK(!gpioDebounce(d, 0, 20, 50), "bounce back resets the candidate");
-        CHECK(!gpioDebounce(d, 1, 30, 50), "new candidate restarts the timer");
-        CHECK(!gpioDebounce(d, 1, 70, 50), "still inside 50 ms");
-        CHECK(gpioDebounce(d, 1, 80, 50),  "held >= 50 ms -> one edge");
-        CHECK(!gpioDebounce(d, 1, 90, 50), "no second edge");
-        CHECK(!gpioDebounce(d, 1, 200, 50), "stable stays silent");
+        CHECK(gpioDebounce(d, 1, 10, 50) == DEBOUNCE_NONE, "candidate not stable yet");
+        CHECK(gpioDebounce(d, 0, 20, 50) == DEBOUNCE_NONE, "bounce back resets the candidate");
+        CHECK(gpioDebounce(d, 1, 30, 50) == DEBOUNCE_NONE, "new candidate restarts the timer");
+        CHECK(gpioDebounce(d, 1, 70, 50) == DEBOUNCE_NONE, "still inside 50 ms");
+        CHECK(gpioDebounce(d, 1, 80, 50) == DEBOUNCE_EDGE, "held >= 50 ms -> one edge");
+        CHECK(gpioDebounce(d, 1, 90, 50) == DEBOUNCE_NONE, "no second edge");
+        CHECK(gpioDebounce(d, 1, 200, 50) == DEBOUNCE_NONE, "stable stays silent");
 
         // edge back down after another hold
-        CHECK(!gpioDebounce(d, 0, 210, 50), "low candidate starts");
-        CHECK(gpioDebounce(d, 0, 260, 50), "low held -> edge back");
+        CHECK(gpioDebounce(d, 0, 210, 50) == DEBOUNCE_NONE, "low candidate starts");
+        CHECK(gpioDebounce(d, 0, 260, 50) == DEBOUNCE_EDGE, "low held -> edge back");
     }
 
     // debounce_ms = 0 gives an immediate edge
     {
         DEBOUNCE d;
         gpioDebounce(d, 0, 0, 0);
-        CHECK(gpioDebounce(d, 1, 1, 0), "zero debounce -> immediate edge");
+        CHECK(gpioDebounce(d, 1, 1, 0) == DEBOUNCE_EDGE, "zero debounce -> immediate edge");
     }
 }
 
