@@ -417,11 +417,19 @@ Json_de de::gpio::CGPIOMain::invokePin (const PIN_SURFACE& surface,
 
     GPIO now;
     m_gpio_driver.getGPIOCopyByNumber(surface.pin_number, now);
-    uint freq = now.pin_value;
+    int explicit_freq = -1;
     if (params.contains("value") && params["value"].is_number_integer()
         && params["value"].get<int>() >= 1)
     {
-        freq = params["value"].get<uint>();
+        explicit_freq = params["value"].get<int>();
+    }
+    // explicit param -> live frequency -> configured on_freq; with none
+    // the write would only zero the pin, so the action errors instead
+    const uint freq = gpioPwmFreq(surface, now.pin_value, explicit_freq);
+    if (freq == 0)
+    {
+        err = "gpio." + surface.key + ": no PWM frequency configured";
+        return Json_de::object();
     }
 
     {

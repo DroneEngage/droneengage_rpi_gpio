@@ -9,6 +9,7 @@
  * debounce. No WiringPi, no bus; covered by src/gpio/test.
  */
 
+#include <climits>
 #include <deque>
 #include <mutex>
 #include <optional>
@@ -69,6 +70,7 @@ typedef struct PIN_SURFACE
     bool events;            // config "events"; default !SYSTEM
     bool active_low;        // digital only
     uint on_width;          // PWM: config "width"; 0 = PWM `on` rejected
+    uint on_freq;           // PWM: config "value" = frequency; 0 = none configured (GF-05)
     uint pulse_ms;          // default 500, 1..4000
     uint debounce_ms;       // inputs: default 50, 0..10000
     enum Kind { DIGITAL_OUT, PWM_OUT, INPUT_PIN, OTHER } kind;
@@ -151,6 +153,7 @@ inline std::vector<PIN_SURFACE> gpioBuildSurfaces (const Json_de& pins_cfg,
         surface.events     = (gpio->gpio_type != SYSTEM);
         surface.active_low = false;
         surface.on_width   = 0;
+        surface.on_freq    = 0;
         surface.pulse_ms   = GPIO_PULSE_MS_DEFAULT;
         surface.debounce_ms = GPIO_DEBOUNCE_MS_DEFAULT;
 
@@ -195,6 +198,23 @@ inline std::vector<PIN_SURFACE> gpioBuildSurfaces (const Json_de& pins_cfg,
         else if (present)
         {
             surface.on_width = width;
+        }
+
+        // on a PWM pin config "value" is the frequency; it is the
+        // remembered on_freq a command falls back to after a legacy off
+        // zeroed the live one (GF-05)
+        if (surface.kind == PIN_SURFACE::PWM_OUT)
+        {
+            uint on_freq = 0;
+            present = gpioCfgUint(entry, "value", 0, UINT_MAX, on_freq, ok);
+            if (present && !ok)
+            {
+                warnings.push_back(label + " bad 'value'; using 0");
+            }
+            else if (present)
+            {
+                surface.on_freq = on_freq;
+            }
         }
 
         uint pulse_ms = surface.pulse_ms;
@@ -472,10 +492,26 @@ inline Json_de gpioBuildAdvert (const std::vector<GPIO>& pins,
 
 
 /**
+ * @brief the frequency a PWM command should use (0 = none available).
+ * Resolution: an explicit frequency wins, then the live one, then the
+ * configured on_freq - a legacy PORT_WRITE/gpio.write with v:0 zeroes
+ * the live frequency, so the configured one keeps the pin usable (GF-05).
+ */
+inline uint gpioPwmFreq (const PIN_SURFACE& surface, const uint live_freq,
+                         const int explicit_freq /* -1 = none */)
+{
+    if (explicit_freq > 0) return (uint) explicit_freq;
+    if (live_freq > 0) return live_freq;
+    return surface.on_freq;
+}
+
+
+/**
  * @brief command verb table: resolve a gpio.<pin>.<verb> command into a
  * driver write. Returns no value (why set) for inputs, notification
  * verbs, unknown verbs, bad payloads and unsupportable requests
- * (PWM on with no configured width, missing set.v, bad pulse ms).
+ * (PWM on with no configured width, PWM on/set with no resolvable
+ * frequency, missing set.v, bad pulse ms).
  */
 inline std::optional<WRITE_OP> gpioPlanCommand (const PIN_SURFACE& surface,
                                               const GPIO& now,
@@ -532,11 +568,20 @@ inline std::optional<WRITE_OP> gpioPlanCommand (const PIN_SURFACE& surface,
                 why = "no configured width for pwm on";
                 return std::nullopt;
             }
-            return WRITE_OP{WRITE_OP::WRITE_PWM, now.pin_value, surface.on_width, 0};
+            const uint freq = gpioPwmFreq(surface, now.pin_value, -1);
+            if (freq == 0)
+            {
+                why = "no frequency for pwm";
+                return std::nullopt;
+            }
+            return WRITE_OP{WRITE_OP::WRITE_PWM, freq, surface.on_width, 0};
         }
         if (verb == "off")
         {
-            return WRITE_OP{WRITE_OP::WRITE_PWM, now.pin_value, 0, 0};
+            // width 0 keeps a resolvable frequency; with none the write
+            // is (0,0) - the pin is off either way
+            return WRITE_OP{WRITE_OP::WRITE_PWM,
+                            gpioPwmFreq(surface, now.pin_value, -1), 0, 0};
         }
         if (verb == "set")
         {
@@ -546,7 +591,13 @@ inline std::optional<WRITE_OP> gpioPlanCommand (const PIN_SURFACE& surface,
                 why = "set needs v 0.." + std::to_string(MAX_PWM);
                 return std::nullopt;
             }
-            return WRITE_OP{WRITE_OP::WRITE_PWM, now.pin_value,
+            const uint freq = gpioPwmFreq(surface, now.pin_value, -1);
+            if (freq == 0)
+            {
+                why = "no frequency for pwm";
+                return std::nullopt;
+            }
+            return WRITE_OP{WRITE_OP::WRITE_PWM, freq,
                             payload["v"].get<uint>(), 0};
         }
     }

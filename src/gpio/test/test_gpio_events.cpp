@@ -67,7 +67,8 @@ static void testBuildSurfaces ()
               "default pulse_ms/debounce_ms/active_low");
         const PIN_SURFACE* pwm = findByPin(surfaces, 18);
         CHECK(pwm && pwm->key == "gpio_18" && pwm->kind == PIN_SURFACE::PWM_OUT
-              && pwm->on_width == 1000, "PWM key fallback + on_width from width");
+              && pwm->on_width == 1000 && pwm->on_freq == 100,
+              "PWM key fallback + on_width from width + on_freq from value");
         const PIN_SURFACE* button = findByPin(surfaces, 21);
         CHECK(button && button->kind == PIN_SURFACE::INPUT_PIN && button->key == "button", "input surface");
         const PIN_SURFACE* bad = findByPin(surfaces, 22);
@@ -138,13 +139,37 @@ static void testBuildSurfaces ()
         CHECK(btn && btn->debounce_ms == 50, "bad debounce falls back");
         CHECK(warnings.size() == 5, "each bad option warns, got " + std::to_string(warnings.size()));
     }
+
+    // PWM "value" (frequency) parses into on_freq; bad values warn, keep 0
+    {
+        const std::vector<GPIO> pins = {
+            mkPin(18, PWM_OUTPUT, 100, 1000, "servo"),
+            mkPin(19, PWM_OUTPUT, 0, 0, ""),
+            mkPin(20, PWM_OUTPUT, 0, 0, ""),
+        };
+        const Json_de cfg = Json_de::array({
+            {{"gpio", 18}, {"mode", 2}, {"value", 50}, {"width", 1000}, {"name", "servo"}},
+            {{"gpio", 19}, {"mode", 2}, {"value", "fifty"}},
+            {{"gpio", 20}, {"mode", 2}, {"value", -5}},
+        });
+
+        warnings.clear();
+        const std::vector<PIN_SURFACE> surfaces = gpioBuildSurfaces(cfg, pins, warnings);
+        const PIN_SURFACE* servo = findByPin(surfaces, 18);
+        CHECK(servo && servo->on_freq == 50, "PWM config 'value' -> on_freq");
+        const PIN_SURFACE* bad_type = findByPin(surfaces, 19);
+        const PIN_SURFACE* negative = findByPin(surfaces, 20);
+        CHECK(bad_type && bad_type->on_freq == 0, "bad 'value' type -> on_freq 0");
+        CHECK(negative && negative->on_freq == 0, "negative 'value' -> on_freq 0");
+        CHECK(warnings.size() == 2, "bad PWM 'value' warns, got " + std::to_string(warnings.size()));
+    }
 }
 
 static void testLogicalAndRaw ()
 {
     PIN_SURFACE s;
     s.pin_number = 3; s.key = "led"; s.events = true;
-    s.active_low = false; s.on_width = 0;
+    s.active_low = false; s.on_width = 0; s.on_freq = 0;
     s.pulse_ms = 500; s.debounce_ms = 50;
     s.kind = PIN_SURFACE::DIGITAL_OUT;
 
@@ -185,11 +210,13 @@ static void testParseEventName ()
 
 static PIN_SURFACE mkSurface (uint pin, PIN_SURFACE::Kind kind,
                               const std::string& key = "pin",
-                              bool active_low = false, uint on_width = 0)
+                              bool active_low = false, uint on_width = 0,
+                              uint on_freq = 0)
 {
     PIN_SURFACE s;
     s.pin_number = pin; s.kind = kind; s.key = key;
     s.events = true; s.active_low = active_low; s.on_width = on_width;
+    s.on_freq = on_freq;
     s.pulse_ms = 500; s.debounce_ms = 50;
     return s;
 }
@@ -350,6 +377,52 @@ static void testPlanCommand ()
     CHECK(!gpioPlanCommand(pwm, pwm_pin, "pulse", Json_de::object(), why), "pwm pulse rejected");
 }
 
+/**
+ * @brief GF-05: a legacy PORT_WRITE/gpio.write with v:0 stores frequency
+ * 0. gpioPwmFreq falls back to the configured on_freq; with no frequency
+ * at all on/set are rejected while off still plans (0,0).
+ */
+static void testPwmFreq ()
+{
+    std::string why;
+    std::optional<WRITE_OP> op;
+
+    const PIN_SURFACE pwm50    = mkSurface(18, PIN_SURFACE::PWM_OUT, "gpio_18", false, 1000, 50);
+    const PIN_SURFACE pwm_nofreq = mkSurface(19, PIN_SURFACE::PWM_OUT, "gpio_19", false, 1000, 0);
+    const GPIO pwm_live  = mkPin(18, PWM_OUTPUT, 60, 300, "gpio_18"); // pin_value = frequency
+    const GPIO pwm_dead  = mkPin(18, PWM_OUTPUT, 0,  0,   "gpio_18"); // after a legacy v:0 write
+
+    // resolution: explicit > live > configured on_freq
+    CHECK(gpioPwmFreq(pwm50, 0, -1) == 50, "live 0 -> configured on_freq");
+    CHECK(gpioPwmFreq(pwm50, 60, -1) == 60, "live freq wins over on_freq");
+    CHECK(gpioPwmFreq(pwm50, 60, 100) == 100, "explicit freq wins");
+    CHECK(gpioPwmFreq(pwm50, 0, 100) == 100, "explicit freq wins over on_freq");
+    CHECK(gpioPwmFreq(pwm_nofreq, 0, -1) == 0, "no frequency anywhere -> 0");
+    CHECK(gpioPwmFreq(pwm_nofreq, 0, 0) == 0, "explicit 0 means none");
+
+    // after a legacy off the configured frequency plans the writes
+    op = gpioPlanCommand(pwm50, pwm_dead, "on", Json_de::object(), why);
+    CHECK(op && op->op == WRITE_OP::WRITE_PWM && op->value == 50 && op->width == 1000,
+          "pwm on after legacy off -> configured freq + on_width");
+    op = gpioPlanCommand(pwm50, pwm_dead, "set", {{"v", 512}}, why);
+    CHECK(op && op->value == 50 && op->width == 512, "pwm set after legacy off -> configured freq");
+    op = gpioPlanCommand(pwm50, pwm_dead, "off", Json_de::object(), why);
+    CHECK(op && op->value == 50 && op->width == 0, "pwm off keeps the configured freq");
+
+    // a live frequency still beats the configured one
+    op = gpioPlanCommand(pwm50, pwm_live, "on", Json_de::object(), why);
+    CHECK(op && op->value == 60 && op->width == 1000, "pwm on -> live freq over on_freq");
+
+    // no frequency at all: on/set rejected, off still planned as (0,0)
+    CHECK(!gpioPlanCommand(pwm_nofreq, pwm_dead, "on", Json_de::object(), why)
+          && why == "no frequency for pwm", "pwm on with no freq rejected + why");
+    CHECK(!gpioPlanCommand(pwm_nofreq, pwm_dead, "set", {{"v", 10}}, why)
+          && why == "no frequency for pwm", "pwm set with no freq rejected + why");
+    op = gpioPlanCommand(pwm_nofreq, pwm_dead, "off", Json_de::object(), why);
+    CHECK(op && op->op == WRITE_OP::WRITE_PWM && op->value == 0 && op->width == 0,
+          "pwm off with no freq still plans (0,0)");
+}
+
 static void testPinActionsAdvert ()
 {
     std::string err;
@@ -488,6 +561,7 @@ int main ()
     testEdgeEvents();
     testNonceRing();
     testPlanCommand();
+    testPwmFreq();
     testPinActionsAdvert();
     testDebounce();
     testPulseRestore();
