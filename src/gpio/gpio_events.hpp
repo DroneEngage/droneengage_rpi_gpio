@@ -657,6 +657,19 @@ inline ENUM_DEBOUNCE_RESULT gpioDebounce (DEBOUNCE& debounce, const int raw,
 
 
 /**
+ * @brief dedupe key for the nonce rings (GF-06): "d|n", never n alone -
+ * every producer uses the same "<ms>-<counter>" nonce format with its
+ * own counter, so two different events can share a nonce; a
+ * notification we emitted never shadows a command carrying the same
+ * nonce either (their d differ).
+ */
+inline std::string gpioDedupeKey (const std::string& d, const std::string& n)
+{
+    return d + "|" + n;
+}
+
+
+/**
  * @brief bounded nonce dedupe ring: seen() checks membership, add()
  * inserts and evicts the oldest entry past the capacity. Thread-safe.
  */

@@ -56,7 +56,8 @@ bool de::gpio::CGPIOMain::init(const std::string& module_key)
 
     m_gpio_driver.init();
     
-    m_exit_thread = false; 
+    m_exit_thread = false;
+    m_stopping = false;
 
 
     m_scheduler_thread = std::thread{[&](){ loopScheduler(); }};
@@ -67,6 +68,17 @@ bool de::gpio::CGPIOMain::init(const std::string& module_key)
 
 bool de::gpio::CGPIOMain::uninit()
 {
+    // refuse new pulses first; the wait below then only drains pulses
+    // that were already in flight
+    m_stopping = true;
+
+    // a pulse starter holds m_pulse_lock from its m_stopping check to its
+    // count bump; taking the lock once pairs the two so the wait below
+    // can never miss a pulse admitted just before the flag went up
+    {
+        std::lock_guard<std::mutex> lock(m_pulse_lock);
+    }
+
     m_exit_thread = true;
 
     // Wait for the thread to finish
@@ -137,14 +149,16 @@ void de::gpio::CGPIOMain::setupCapabilities (const std::string& ver)
         return onCapabilityInvoke(id, ns, act, params, err);
     });
 
-    m_caps_advertised = true;
-
-    // attach the pin-change observer last: boot and capability setup stay
-    // silent, every later change emits gpio.<pin>.went_on|went_off|changed
+    // attach the pin-change observer before m_caps_advertised so the
+    // scheduler cannot start polling inputs in the gap; boot and
+    // capability setup stay silent, every later change emits
+    // gpio.<pin>.went_on|went_off|changed
     m_gpio_driver.setChangeObserver([this](const PIN_CHANGE& change)
     {
         onPinChange(change);
     });
+
+    m_caps_advertised = true;
 
     if (m_payload.enabled)
     {
@@ -192,7 +206,7 @@ void de::gpio::CGPIOMain::emitGpio (const std::string& key_verb, const Json_de& 
 {
     const std::string nonce =
         CGPIO_Facade::getInstance().fireEvent("gpio", key_verb, payload);
-    m_emitted_nonces.add(nonce);
+    m_emitted_nonces.add(gpioDedupeKey("gpio." + key_verb, nonce));
 }
 
 
@@ -256,6 +270,20 @@ bool de::gpio::CGPIOMain::resolvePin (const Json_de& pin, GPIO& gpio, std::strin
     }
     if (!found) err = "unknown pin " + pin.dump();
     return found;
+}
+
+
+/**
+ * @brief legacy GPIO_ACTION PORT_WRITE: the driver write goes under
+ * m_write_lock like every other write, so it cannot slip between a
+ * pulse's generation check and its restore.
+ */
+void de::gpio::CGPIOMain::writeLegacy (const uint pin_number, const uint value,
+                                       const bool pwm, const uint pwm_width)
+{
+    std::lock_guard<std::mutex> lock(m_write_lock);
+    if (pwm) m_gpio_driver.writePWM(pin_number, value, pwm_width);
+    else     m_gpio_driver.writePin(pin_number, value);
 }
 
 
@@ -385,13 +413,28 @@ Json_de de::gpio::CGPIOMain::invokePin (const PIN_SURFACE& surface,
                     + std::to_string(GPIO_PULSE_MS_MAX);
                 return Json_de::object();
             }
-            if (!pinBusyAcquire(surface.pin_number))
             {
-                err = "pulse already in progress";
-                return Json_de::object();
+                // stopping check, busy flag and the in-flight count move
+                // under one lock so uninit can never pass its wait while
+                // a pulse was admitted just as it set m_stopping
+                std::lock_guard<std::mutex> lock(m_pulse_lock);
+                if (m_stopping.load())
+                {
+                    err = "module stopping";
+                    return Json_de::object();
+                }
+                if (m_pin_busy[surface.pin_number])
+                {
+                    err = "pulse already in progress";
+                    return Json_de::object();
+                }
+                m_pin_busy[surface.pin_number] = true;
+                ++m_pulses_in_flight;
             }
-            // blocking like payload.release: the result goes out after the
-            // pin is back at its previous level
+            // counted like a startPulse worker so uninit waits for this
+            // pulse's restore too; blocking like payload.release: the
+            // result goes out after the pin is back at its previous level
+            const PULSE_IN_FLIGHT in_flight(*this, surface.pin_number);
             runPulse(surface, params["pulse_ms"].get<uint>());
         }
         else
@@ -455,12 +498,14 @@ void de::gpio::CGPIOMain::onEventCommand (const Json_de& cmd)
     std::string key, verb;
     if (!gpioParseEventName(cmd["d"].get<std::string>(), key, verb)) return;
 
-    // nonce dedupe: drop our own echoes and re-deliveries
+    // nonce dedupe on d|n: drop our own echoes and re-deliveries; the
+    // same nonce under a different event name is a different event
     if (cmd.contains("n") && cmd["n"].is_string())
     {
-        const std::string nonce = cmd["n"].get<std::string>();
-        if (m_emitted_nonces.seen(nonce) || m_inbound_nonces.seen(nonce)) return;
-        m_inbound_nonces.add(nonce);
+        const std::string dedupe_key =
+            gpioDedupeKey(cmd["d"].get<std::string>(), cmd["n"].get<std::string>());
+        if (m_emitted_nonces.seen(dedupe_key) || m_inbound_nonces.seen(dedupe_key)) return;
+        m_inbound_nonces.add(dedupe_key);
     }
 
     const PIN_SURFACE* surface = findSurfaceByKey(key);
@@ -480,6 +525,29 @@ void de::gpio::CGPIOMain::onEventCommand (const Json_de& cmd)
       : (cmd.contains("m")  && cmd["m"].is_object())  ? cmd["m"]
                                                       : Json_de::object();
 
+    // a pulse plans without the write lock (it reads no pin state) and
+    // startPulse takes the locks it needs; every other verb reads the
+    // pin, plans and writes under m_write_lock so a verb like "toggle"
+    // never decides on a stale pin copy
+    if (verb == "pulse")
+    {
+        std::string why;
+        const std::optional<WRITE_OP> op =
+            gpioPlanCommand(*surface, GPIO(), verb, payload, why);
+        if (!op.has_value())
+        {
+            logEventOnce(key, verb, why);
+        }
+        else if (!startPulse(*surface, op->pulse_ms))
+        {
+            logEventOnce(key, verb,
+                         m_stopping.load() ? "module stopping" : "pulse already in progress");
+        }
+        return;
+    }
+
+    std::lock_guard<std::mutex> lock(m_write_lock);
+
     GPIO now;
     if (!m_gpio_driver.getGPIOCopyByNumber(surface->pin_number, now)) return;
 
@@ -494,24 +562,14 @@ void de::gpio::CGPIOMain::onEventCommand (const Json_de& cmd)
     switch (op->op)
     {
         case WRITE_OP::WRITE_LEVEL:
-        {
-            std::lock_guard<std::mutex> lock(m_write_lock);
             m_gpio_driver.writePin(surface->pin_number, op->value, CAUSE_EVENT);
-        }
-        break;
+            break;
 
         case WRITE_OP::WRITE_PWM:
-        {
-            std::lock_guard<std::mutex> lock(m_write_lock);
             m_gpio_driver.writePWM(surface->pin_number, op->value, op->width, CAUSE_EVENT);
-        }
-        break;
+            break;
 
         case WRITE_OP::PULSE:
-            if (!startPulse(*surface, op->pulse_ms))
-            {
-                logEventOnce(key, verb, "pulse already in progress");
-            }
             break;
     }
 }
@@ -550,9 +608,19 @@ void de::gpio::CGPIOMain::pinBusyRelease (const uint pin_number)
 
 bool de::gpio::CGPIOMain::startPulse (const PIN_SURFACE& surface, const uint pulse_ms)
 {
-    if (!pinBusyAcquire(surface.pin_number)) return false;
-    ++m_pulses_in_flight;
-    std::thread(&CGPIOMain::runPulse, this, surface, pulse_ms).detach();
+    {
+        // same atomic check+count as the invokePin pulse path: a pulse
+        // admitted while uninit sets m_stopping is already counted
+        std::lock_guard<std::mutex> lock(m_pulse_lock);
+        if (m_stopping.load() || m_pin_busy[surface.pin_number]) return false;
+        m_pin_busy[surface.pin_number] = true;
+        ++m_pulses_in_flight;
+    }
+    std::thread([this, surface, pulse_ms]()
+    {
+        const PULSE_IN_FLIGHT in_flight(*this, surface.pin_number);
+        runPulse(surface, pulse_ms);
+    }).detach();
     return true;
 }
 
@@ -560,6 +628,8 @@ bool de::gpio::CGPIOMain::startPulse (const PIN_SURFACE& surface, const uint pul
 /**
  * @brief assert the on-level, wait pulse_ms, restore the level that was
  * there before - skipped when a non-pulse write happened in between.
+ * The caller owns the busy flag and the in-flight count
+ * (PULSE_IN_FLIGHT releases both at scope end).
  */
 void de::gpio::CGPIOMain::runPulse (const PIN_SURFACE surface, const uint pulse_ms)
 {
@@ -589,9 +659,6 @@ void de::gpio::CGPIOMain::runPulse (const PIN_SURFACE surface, const uint pulse_
             m_gpio_driver.writePin(surface.pin_number, restore_raw, CAUSE_PULSE);
         }
     }
-
-    pinBusyRelease(surface.pin_number);
-    --m_pulses_in_flight;
 }
 
 
@@ -639,6 +706,10 @@ void de::gpio::CGPIOMain::pollInputs ()
  */
 void de::gpio::CGPIOMain::publishPinStateChanges ()
 {
+    // the snapshot and the diff both run under m_state_lock so two
+    // publishers cannot interleave and land the stale one last
+    std::lock_guard<std::mutex> lock(m_state_lock);
+
     Json_de now = Json_de::object();
     for (const GPIO& gpio : m_gpio_driver.getGPIOStatus())
     {
@@ -658,7 +729,6 @@ void de::gpio::CGPIOMain::publishPinStateChanges ()
     }
     if (now.empty()) return;
 
-    std::lock_guard<std::mutex> lock(m_state_lock);
     const bool full = m_last_state.empty();
     Json_de changed = Json_de::object();
     for (auto it = now.begin(); it != now.end(); ++it)

@@ -310,6 +310,36 @@ static void testNonceRing ()
     CHECK(ring.seen("d"), "empty nonce is not added");
 }
 
+/**
+ * @brief GF-06: rings dedupe on "d|n", not n alone. Two different event
+ * names sharing a nonce are both accepted; the same d|n twice is a
+ * re-delivery and drops; an emitted gpio.led.went_on|N does not block an
+ * inbound gpio.led.on|N.
+ */
+static void testDedupeKey ()
+{
+    const std::string nonce = "1700000000000-7";
+
+    CNonceRing emitted(8);
+    CNonceRing inbound(8);
+
+    // our own notification is remembered under its d|n; a command with
+    // the same nonce but a different name is not our echo
+    emitted.add(gpioDedupeKey("gpio.led.went_on", nonce));
+    CHECK(emitted.seen(gpioDedupeKey("gpio.led.went_on", nonce)),
+          "emitted d|n is remembered");
+    CHECK(!emitted.seen(gpioDedupeKey("gpio.led.on", nonce))
+          && !inbound.seen(gpioDedupeKey("gpio.led.on", nonce)),
+          "emitted gpio.led.went_on|N does not block inbound gpio.led.on|N");
+
+    // inbound: same d|n twice drops, a different d with the same n passes
+    inbound.add(gpioDedupeKey("gpio.led.on", nonce));
+    CHECK(inbound.seen(gpioDedupeKey("gpio.led.on", nonce)),
+          "same d|n drops on re-delivery");
+    CHECK(!inbound.seen(gpioDedupeKey("gpio.relay.on", nonce)),
+          "different d with the same n still accepted");
+}
+
 static void testPlanCommand ()
 {
     std::string why;
@@ -560,6 +590,7 @@ int main ()
     testParseEventName();
     testEdgeEvents();
     testNonceRing();
+    testDedupeKey();
     testPlanCommand();
     testPwmFreq();
     testPinActionsAdvert();

@@ -352,10 +352,10 @@ void CGPIODriver::setChangeObserver (std::function<void(const PIN_CHANGE&)> obse
 }
 
 
-void CGPIODriver::changeGPIOByNumber (uint pin_number, uint pin_value, uint pin_pwm_width, ENUM_GPIO_CAUSE cause) 
+void CGPIODriver::changeGPIOByNumber (uint pin_number, uint pin_value, uint pin_pwm_width, ENUM_GPIO_CAUSE cause)
 {
     PIN_CHANGE change;
-    bool notify = false;
+    std::function<void(const PIN_CHANGE&)> observer;
     {
         std::lock_guard<std::recursive_mutex> lock(m_lock);
 
@@ -373,7 +373,9 @@ void CGPIODriver::changeGPIOByNumber (uint pin_number, uint pin_value, uint pin_
                 change.cause     = cause;
                 change.changed   = (gpio->pin_value != pin_value
                                     || gpio->pin_pwm_width != pin_pwm_width);
-                notify = true;
+                // copied under the lock so a concurrent setChangeObserver
+                // can never be read mid-assignment
+                observer = m_change_observer;
             }
             gpio->pin_value = pin_value;
             gpio->pin_pwm_width = pin_pwm_width;
@@ -381,9 +383,9 @@ void CGPIODriver::changeGPIOByNumber (uint pin_number, uint pin_value, uint pin_
     }
 
     // the observer runs outside the lock with a copied change
-    if (notify && m_change_observer)
+    if (observer)
     {
-        m_change_observer(change);
+        observer(change);
     }
 }
 

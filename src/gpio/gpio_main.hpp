@@ -68,6 +68,9 @@ namespace gpio
             // GE-03: gpio.<pin>.<verb> Sync_EventFire command consumer
             void onEventCommand (const Json_de& cmd);
 
+            // legacy GPIO_ACTION PORT_WRITE serialized under m_write_lock
+            void writeLegacy (uint pin_number, uint value, bool pwm, uint pwm_width);
+
         public:
 
             // Phase-3 (TASK-P3-05): "gpio" advert, optional "payload" advert
@@ -127,6 +130,23 @@ namespace gpio
             bool startPulse (const PIN_SURFACE& surface, uint pulse_ms);
             void runPulse (const PIN_SURFACE surface, uint pulse_ms);
 
+            /// RAII scope for one pulse counted in m_pulses_in_flight:
+            /// the caller takes the busy flag and bumps the count itself
+            /// (a startPulse bump must land before its worker detaches),
+            /// the dtor releases both wherever the scope ends
+            struct PULSE_IN_FLIGHT
+            {
+                CGPIOMain& m_main;
+                const uint m_pin;
+                PULSE_IN_FLIGHT (CGPIOMain& main, const uint pin)
+                    : m_main(main), m_pin(pin) {}
+                ~PULSE_IN_FLIGHT ()
+                {
+                    m_main.pinBusyRelease(m_pin);
+                    --m_main.m_pulses_in_flight;
+                }
+            };
+
             std::atomic<bool> m_caps_advertised {false};
             // config-time pin event surfaces, built once in setupCapabilities
             std::vector<PIN_SURFACE> m_surfaces;
@@ -138,12 +158,18 @@ namespace gpio
             // ignored event commands logged once per (key, verb, reason)
             std::mutex m_log_once_lock;
             std::set<std::string> m_log_once;
+            // lock order, outermost first: m_write_lock -> m_pulse_lock
+            // -> m_state_lock -> driver m_lock (the change observer runs
+            // outside the driver lock, so driver m_lock is always a leaf)
             // per-pin in-flight flag (event pulses + payload.release share it)
             // and write generation bumped by every non-pulse write
             std::mutex m_pulse_lock;
             std::map<uint, bool> m_pin_busy;
             std::map<uint, uint64_t> m_pin_gen;
             std::atomic<int> m_pulses_in_flight {0};
+            // set first in uninit; startPulse and the invokePin pulse
+            // path refuse new pulses once it is on
+            std::atomic<bool> m_stopping {false};
             // serializes invoke writes and the release pulse
             std::mutex m_write_lock;
             PAYLOAD_RELEASE_CONFIG m_payload;

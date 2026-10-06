@@ -145,7 +145,7 @@ void CGPIOParser::parseCommand(Json_de &andruav_message, const char *full_messag
                                     trigger_event = true;
                                 }
                             }
-                            m_gpio_driver.writePin(gpio.pin_number, value);
+                            de::gpio::CGPIOMain::getInstance().writeLegacy(gpio.pin_number, value, false, 0);
                         } else if (gpio.pin_mode == PWM_OUTPUT) {
                             // PWM mode requires PWM width
                             if (!cmd.contains("d")) return;
@@ -153,7 +153,7 @@ void CGPIOParser::parseCommand(Json_de &andruav_message, const char *full_messag
                             const uint pwm_width = cmd["d"].get<uint>();
                             if (gpio.pin_pwm_width != pwm_width) trigger_event = true;
 
-                            m_gpio_driver.writePWM(gpio.pin_number, value, pwm_width);
+                            de::gpio::CGPIOMain::getInstance().writeLegacy(gpio.pin_number, value, true, pwm_width);
                         }
                         
 
