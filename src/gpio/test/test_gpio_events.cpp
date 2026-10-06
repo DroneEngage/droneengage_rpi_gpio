@@ -33,6 +33,13 @@ static const PIN_SURFACE* findByPin (const std::vector<PIN_SURFACE>& surfaces, u
     return nullptr;
 }
 
+static const PIN_SURFACE* findByKey (const std::vector<PIN_SURFACE>& surfaces, const std::string& key)
+{
+    for (const PIN_SURFACE& s : surfaces)
+        if (s.key == key) return &s;
+    return nullptr;
+}
+
 static void testBuildSurfaces ()
 {
     std::vector<std::string> warnings;
@@ -55,7 +62,7 @@ static void testBuildSurfaces ()
         });
 
         warnings.clear();
-        const std::vector<PIN_SURFACE> surfaces = gpioBuildSurfaces(cfg, pins, warnings);
+        const std::vector<PIN_SURFACE> surfaces = gpioBuildSurfaces(cfg, pins, "", warnings);
         CHECK(warnings.empty(), "shipped config has no surface warnings");
 
         const PIN_SURFACE* power = findByPin(surfaces, 2);
@@ -88,7 +95,7 @@ static void testBuildSurfaces ()
         });
 
         warnings.clear();
-        const std::vector<PIN_SURFACE> surfaces = gpioBuildSurfaces(cfg, pins, warnings);
+        const std::vector<PIN_SURFACE> surfaces = gpioBuildSurfaces(cfg, pins, "", warnings);
         CHECK(warnings.empty(), "valid overrides warn nothing");
         const PIN_SURFACE* power = findByPin(surfaces, 2);
         CHECK(power && power->events, "SYSTEM events:true override");
@@ -109,7 +116,7 @@ static void testBuildSurfaces ()
         });
 
         warnings.clear();
-        const std::vector<PIN_SURFACE> surfaces = gpioBuildSurfaces(cfg, pins, warnings);
+        const std::vector<PIN_SURFACE> surfaces = gpioBuildSurfaces(cfg, pins, "", warnings);
         const PIN_SURFACE* first  = findByPin(surfaces, 7);
         const PIN_SURFACE* second = findByPin(surfaces, 5);
         CHECK(first && first->key == "gpio_5", "first pin keeps the key");
@@ -130,7 +137,7 @@ static void testBuildSurfaces ()
         });
 
         warnings.clear();
-        const std::vector<PIN_SURFACE> surfaces = gpioBuildSurfaces(cfg, pins, warnings);
+        const std::vector<PIN_SURFACE> surfaces = gpioBuildSurfaces(cfg, pins, "", warnings);
         const PIN_SURFACE* led = findByPin(surfaces, 3);
         const PIN_SURFACE* btn = findByPin(surfaces, 4);
         CHECK(led && btn, "bad options never drop a pin");
@@ -154,7 +161,7 @@ static void testBuildSurfaces ()
         });
 
         warnings.clear();
-        const std::vector<PIN_SURFACE> surfaces = gpioBuildSurfaces(cfg, pins, warnings);
+        const std::vector<PIN_SURFACE> surfaces = gpioBuildSurfaces(cfg, pins, "", warnings);
         const PIN_SURFACE* servo = findByPin(surfaces, 18);
         CHECK(servo && servo->on_freq == 50, "PWM config 'value' -> on_freq");
         const PIN_SURFACE* bad_type = findByPin(surfaces, 19);
@@ -478,8 +485,8 @@ static void testPinActionsAdvert ()
     });
 
     warnings.clear();
-    const std::vector<PIN_SURFACE> surfaces = gpioBuildSurfaces(cfg, pins, warnings);
-    const Json_de advert = gpioBuildAdvert(pins, surfaces, "1.6.4", warnings);
+    const std::vector<PIN_SURFACE> surfaces = gpioBuildSurfaces(cfg, pins, "", warnings);
+    const Json_de advert = gpioBuildAdvert(pins, surfaces, "", "1.6.4", warnings);
     CHECK(de::comm::capValidateAdvert(advert, err), "pin-action advert validates: " + err);
 
     const Json_de& actions = advert["actions"];
@@ -523,14 +530,107 @@ static void testPinActionsAdvert ()
             many_cfg.push_back({{"gpio", i}, {"mode", 1}, {"name", name}});
         }
         warnings.clear();
-        const std::vector<PIN_SURFACE> many = gpioBuildSurfaces(many_cfg, many_pins, warnings);
-        const Json_de full = gpioBuildAdvert(many_pins, many, "1.6.4", warnings);
+        const std::vector<PIN_SURFACE> many = gpioBuildSurfaces(many_cfg, many_pins, "", warnings);
+        const Json_de full = gpioBuildAdvert(many_pins, many, "", "1.6.4", warnings);
         CHECK(full.dump().size() > CAP_ADVERT_MAX_BYTES - 256,
               "54 named pins overflow the advert size: " + std::to_string(full.dump().size()));
-        const Json_de base = gpioBuildAdvert(many_pins, {}, "1.6.4", warnings);
+        const Json_de base = gpioBuildAdvert(many_pins, {}, "", "1.6.4", warnings);
         CHECK(de::comm::capValidateAdvert(base, err), "fallback advert validates: " + err);
         CHECK(base.dump().size() <= CAP_ADVERT_MAX_BYTES, "fallback fits");
         CHECK(base["actions"].size() == 2, "fallback keeps write+read only");
+    }
+}
+
+/**
+ * @brief TASK-EV-PAY: the payload_release pin is not a gpio resource -
+ * no surface key, no events, no per-pin action, out of the advert's pin
+ * names and state, and flagged reserved for the invoke guard.
+ */
+static void testReservedReleasePin ()
+{
+    std::vector<std::string> warnings;
+    std::string err;
+    PAYLOAD_RELEASE_CONFIG release;
+
+    const std::vector<GPIO> pins = {
+        mkPin(3,  OUTPUT,     0, 0,    "camera_flash"),
+        mkPin(5,  OUTPUT,     0, 0,    "drop"),
+        mkPin(12, PWM_OUTPUT, 50, 1000, "servo"),
+        mkPin(21, INPUT,      0, 0,    "button"),
+    };
+    const Json_de pins_cfg = Json_de::array({
+        {{"gpio", 3},  {"mode", 1}, {"name", "camera_flash"}},
+        {{"gpio", 5},  {"mode", 1}, {"name", "drop"}, {"events", true}},
+        {{"gpio", 12}, {"mode", 2}, {"value", 50}, {"width", 1000}, {"name", "servo"}},
+        {{"gpio", 21}, {"mode", 0}, {"name", "button"}},
+    });
+
+    // parse first: only an enabled payload.release reserves its pin
+    const Json_de config = {
+        {"pins", pins_cfg},
+        {"payload_release", {{"name", "drop"}, {"release_value", 1}, {"rest_value", 0}}},
+    };
+    CHECK(payloadParseConfig(config, pins, release, err) && release.enabled,
+          "release config parses: " + err);
+    const std::string reserved_pin = release.name;
+    CHECK(gpioPinIsReserved(pins[1], reserved_pin)
+          && !gpioPinIsReserved(pins[0], reserved_pin)
+          && !gpioPinIsReserved(pins[1], ""),
+          "gpioPinIsReserved matches only the named pin");
+
+    warnings.clear();
+    std::vector<PIN_SURFACE> surfaces =
+        gpioBuildSurfaces(config.value("pins", Json_de::array()), pins,
+                          reserved_pin, warnings);
+    const PIN_SURFACE* drop = findByPin(surfaces, 5);
+    CHECK(drop && drop->key.empty() && !drop->events,
+          "reserved pin keeps its row but loses key and events");
+    CHECK(findByKey(surfaces, "drop") == nullptr, "no surface key 'drop'");
+    CHECK(warnings.size() == 1, "events:true on the reserved pin warns once, got "
+          + std::to_string(warnings.size()));
+
+    const PIN_SURFACE* flash = findByPin(surfaces, 3);
+    CHECK(flash && flash->key == "camera_flash" && flash->events,
+          "other pins unaffected");
+
+    const Json_de advert = gpioBuildAdvert(pins, surfaces, reserved_pin, "1.6.4", warnings);
+    CHECK(de::comm::capValidateAdvert(advert, err), "advert validates: " + err);
+    CHECK(!advert["actions"].contains("drop"), "no gpio.drop action");
+    CHECK(advert["actions"].contains("camera_flash"), "other per-pin actions stay");
+    CHECK(!advert["state"].contains("drop"), "reserved pin out of gpio state");
+    const std::string pin_desc = advert["actions"]["write"]["params"]["pin"]["desc"];
+    CHECK(pin_desc.find("drop") == std::string::npos
+          && pin_desc.find("camera_flash") != std::string::npos,
+          "write/read pin desc omits the reserved pin: " + pin_desc);
+
+    // a reserved PWM pin is stripped the same way; without an events
+    // flag there is nothing to override and no warning
+    {
+        const Json_de config2 = {
+            {"pins", pins_cfg},
+            {"payload_release", {{"name", "servo"}, {"release_width", 102}, {"rest_width", 51}}},
+        };
+        CHECK(payloadParseConfig(config2, pins, release, err) && release.enabled && release.pwm,
+              "pwm release config parses: " + err);
+        warnings.clear();
+        surfaces = gpioBuildSurfaces(config2.value("pins", Json_de::array()), pins,
+                                     release.name, warnings);
+        const PIN_SURFACE* servo = findByPin(surfaces, 12);
+        CHECK(servo && servo->key.empty() && !servo->events,
+              "reserved PWM pin loses key and events too");
+        CHECK(warnings.empty(), "no events flag -> silent strip, got "
+              + std::to_string(warnings.size()));
+        const PIN_SURFACE* drop_free = findByPin(surfaces, 5);
+        CHECK(drop_free && drop_free->key == "drop" && drop_free->events,
+              "drop keeps its surface when it is not the release pin");
+    }
+
+    // no enabled release -> nothing is reserved
+    {
+        warnings.clear();
+        surfaces = gpioBuildSurfaces(pins_cfg, pins, "", warnings);
+        CHECK(findByKey(surfaces, "drop") != nullptr && warnings.empty(),
+              "no release -> drop keeps its surface without warnings");
     }
 }
 
@@ -594,6 +694,7 @@ int main ()
     testPlanCommand();
     testPwmFreq();
     testPinActionsAdvert();
+    testReservedReleasePin();
     testDebounce();
     testPulseRestore();
 

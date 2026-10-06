@@ -166,6 +166,18 @@ inline bool payloadParseConfig (const Json_de& config, const std::vector<GPIO>& 
 
 
 /**
+ * @brief TASK-EV-PAY: the pin named by payload_release is not a gpio
+ * resource - it gets no event surface, no per-pin action and gpio
+ * write/read reject it. Only payload.release (and the legacy,
+ * permission-checked GPIO_ACTION path) drives it.
+ */
+inline bool gpioPinIsReserved (const GPIO& gpio, const std::string& reserved_pin)
+{
+    return !reserved_pin.empty() && gpio.pin_name == reserved_pin;
+}
+
+
+/**
  * @brief ns "payload" advert (same shape as de_mavlink's fc_gripper provider).
  */
 inline Json_de payloadBuildAdvert (const PAYLOAD_RELEASE_CONFIG& cfg, const std::string& ver)

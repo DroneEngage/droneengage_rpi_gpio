@@ -98,7 +98,8 @@ bool de::gpio::CGPIOMain::uninit()
 // Phase-3 capabilities (TASK-P3-05).
 // gpio.write/read run the same driver calls as GPIO_ACTION PORT_WRITE/READ;
 // payload.release pulses the pin named in the "payload_release" config block.
-// Legacy GPIO_ACTION handling in gpio_parser.cpp is unchanged.
+// Legacy GPIO_ACTION handling in gpio_parser.cpp is unchanged, and the
+// release pin is reserved from every gpio surface (TASK-EV-PAY).
 // ---------------------------------------------------------------------------
 
 void de::gpio::CGPIOMain::setupCapabilities (const std::string& ver)
@@ -106,17 +107,35 @@ void de::gpio::CGPIOMain::setupCapabilities (const std::string& ver)
     const std::vector<GPIO> pins = m_gpio_driver.getGPIOStatus();
     const Json_de& jsonConfig = de::CConfigFile::getInstance().GetConfigJSON();
 
+    // the release pin is parsed first: an enabled payload.release
+    // reserves it from every gpio surface, action and invoke below
+    std::string err;
+    if (!payloadParseConfig(jsonConfig, pins, m_payload, err))
+    {
+        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "payload_release ignored: " << err << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    }
+    m_reserved_pin = m_payload.enabled ? m_payload.name : "";
+    m_reserved_pin_key = "";
+    for (const GPIO& gpio : pins)
+    {
+        if (gpioPinIsReserved(gpio, m_reserved_pin))
+        {
+            m_reserved_pin_key = gpioStateKey(gpio);
+            break;
+        }
+    }
+
     std::vector<std::string> surface_warnings;
     m_surfaces = gpioBuildSurfaces(jsonConfig.value("pins", Json_de::array()), pins,
-                                 surface_warnings);
+                                 m_reserved_pin, surface_warnings);
 
     std::vector<std::string> adverts;
-    Json_de gpio_advert = gpioBuildAdvert(pins, m_surfaces, ver, surface_warnings);
+    Json_de gpio_advert = gpioBuildAdvert(pins, m_surfaces, m_reserved_pin, ver, surface_warnings);
     if (gpio_advert.dump().size() > CAP_ADVERT_MAX_BYTES - 256)
     {
         std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "gpio advert too large; per-pin actions dropped"
                   << _NORMAL_CONSOLE_TEXT_ << std::endl;
-        gpio_advert = gpioBuildAdvert(pins, {}, ver, surface_warnings);
+        gpio_advert = gpioBuildAdvert(pins, {}, m_reserved_pin, ver, surface_warnings);
     }
     adverts.push_back(gpio_advert.dump());
 
@@ -125,11 +144,6 @@ void de::gpio::CGPIOMain::setupCapabilities (const std::string& ver)
         std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "gpio surface: " << warning << _NORMAL_CONSOLE_TEXT_ << std::endl;
     }
 
-    std::string err;
-    if (!payloadParseConfig(jsonConfig, pins, m_payload, err))
-    {
-        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "payload_release ignored: " << err << _NORMAL_CONSOLE_TEXT_ << std::endl;
-    }
     if (m_payload.enabled)
     {
         adverts.push_back(payloadBuildAdvert(m_payload, ver).dump());
@@ -247,6 +261,11 @@ Json_de de::gpio::CGPIOMain::onCapabilityInvoke (const std::string& id, const st
         {
             return invokePin(*surface, params, err);
         }
+        if (!m_reserved_pin_key.empty() && act == m_reserved_pin_key)
+        {
+            err = "pin '" + m_reserved_pin + "' is reserved for payload.release";
+            return Json_de::object();
+        }
     }
 
     err = "unknown action " + ns + "." + act;
@@ -268,8 +287,17 @@ bool de::gpio::CGPIOMain::resolvePin (const Json_de& pin, GPIO& gpio, std::strin
     {
         found = m_gpio_driver.getGPIOCopyByNumber(pin.get<uint>(), gpio);
     }
-    if (!found) err = "unknown pin " + pin.dump();
-    return found;
+    if (!found)
+    {
+        err = "unknown pin " + pin.dump();
+        return false;
+    }
+    if (gpioPinIsReserved(gpio, m_reserved_pin))
+    {
+        err = "pin '" + m_reserved_pin + "' is reserved for payload.release";
+        return false;
+    }
+    return true;
 }
 
 
@@ -511,7 +539,10 @@ void de::gpio::CGPIOMain::onEventCommand (const Json_de& cmd)
     const PIN_SURFACE* surface = findSurfaceByKey(key);
     if (surface == nullptr)
     {
-        logEventOnce(key, verb, "unknown pin");
+        logEventOnce(key, verb,
+                     (!m_reserved_pin_key.empty() && key == m_reserved_pin_key)
+                         ? "pin reserved for payload.release"
+                         : "unknown pin");
         return;
     }
     if (!surface->events)
@@ -713,6 +744,9 @@ void de::gpio::CGPIOMain::publishPinStateChanges ()
     Json_de now = Json_de::object();
     for (const GPIO& gpio : m_gpio_driver.getGPIOStatus())
     {
+        // the release pin is not a gpio resource (TASK-EV-PAY)
+        if (gpioPinIsReserved(gpio, m_reserved_pin)) continue;
+
         if (gpioIsOutput(gpio))
         {
             now[gpioStateKey(gpio)] = gpioStateValue(gpio);

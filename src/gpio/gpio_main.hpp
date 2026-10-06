@@ -173,6 +173,11 @@ namespace gpio
             // serializes invoke writes and the release pulse
             std::mutex m_write_lock;
             PAYLOAD_RELEASE_CONFIG m_payload;
+            // TASK-EV-PAY: the release pin name ("" when no release is
+            // configured) and the surface key it would have had - both
+            // checked by the invoke and event-command guards
+            std::string m_reserved_pin;
+            std::string m_reserved_pin_key;
             // last published gpio state (only changed keys go out)
             std::mutex m_state_lock;
             Json_de m_last_state = Json_de::object();

@@ -52,7 +52,7 @@ static size_t paramErrors (const Json_de& advert, const std::string& act, const 
 static void testGpioAdvert ()
 {
     std::vector<std::string> warnings;
-    const Json_de advert = gpioBuildAdvert(samplePins(), {}, "1.6.4", warnings);
+    const Json_de advert = gpioBuildAdvert(samplePins(), {}, "", "1.6.4", warnings);
     std::string err;
     CHECK(capValidateAdvert(advert, err), "gpio advert must validate: " + err);
     CHECK(advert["ns"] == "gpio", "ns gpio");
@@ -84,7 +84,7 @@ static void testGpioAdvert ()
     CHECK(gpioStateValue(samplePins()[0]) == 1, "output state value is the level");
 
     // no pins -> still a valid advert (actions only)
-    const Json_de empty = gpioBuildAdvert({}, {}, "1.6.4", warnings);
+    const Json_de empty = gpioBuildAdvert({}, {}, "", "1.6.4", warnings);
     CHECK(capValidateAdvert(empty, err), "empty-pins advert must validate: " + err);
     CHECK(!empty.contains("state"), "no state without output pins");
 }
