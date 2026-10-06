@@ -22,12 +22,16 @@ using namespace de::gpio;
 /**
  * @brief GE-05 test-mode input seam: "gpio_inputs.json" in the working
  * directory ({"<pin number>": 0|1}) drives the simulated input levels.
- * Re-read when its mtime changes, checked at most every 100 ms. A
- * missing file reads 0 (the previous behaviour).
+ * Re-read when the file's inode, size or mtime changes - atomic
+ * replacement swaps the inode even when the timestamps collide -
+ * checked at most every 100 ms. A missing file reads 0 (the previous
+ * behaviour).
  */
 static int testModeReadInput (const uint pin_number)
 {
     static std::map<uint,int> injected_inputs;
+    static ino_t  inputs_ino = 0;
+    static off_t  inputs_size = -1;
     static time_t inputs_mtime_sec = 0;
     static long   inputs_mtime_nsec = 0;
     static uint64_t inputs_checked_ms = 0;
@@ -41,9 +45,13 @@ static int testModeReadInput (const uint pin_number)
         struct stat file_stat;
         if (stat("gpio_inputs.json", &file_stat) == 0)
         {
-            if (file_stat.st_mtime != inputs_mtime_sec
+            if (file_stat.st_ino != inputs_ino
+                || file_stat.st_size != inputs_size
+                || file_stat.st_mtime != inputs_mtime_sec
                 || file_stat.st_mtim.tv_nsec != inputs_mtime_nsec)
             {
+                inputs_ino        = file_stat.st_ino;
+                inputs_size       = file_stat.st_size;
                 inputs_mtime_sec  = file_stat.st_mtime;
                 inputs_mtime_nsec = file_stat.st_mtim.tv_nsec;
 
@@ -67,6 +75,8 @@ static int testModeReadInput (const uint pin_number)
         else
         {
             injected_inputs.clear();
+            inputs_ino = 0;
+            inputs_size = -1;
             inputs_mtime_sec = 0;
             inputs_mtime_nsec = 0;
         }
