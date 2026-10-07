@@ -539,6 +539,153 @@ static void testPinActionsAdvert ()
         CHECK(base.dump().size() <= CAP_ADVERT_MAX_BYTES, "fallback fits");
         CHECK(base["actions"].size() == 2, "fallback keeps write+read only");
     }
+
+    // PF-02 size guard: the shrink keeps "resources" when the per-pin
+    // actions alone blow the cap; they go only when even then it does not
+    // fit. "event_patterns" (fixed size) and write/read stay either way
+    {
+        std::vector<GPIO> many_pins;
+        Json_de many_cfg = Json_de::array();
+        for (int i = 0; i < 200; ++i)
+        {
+            char name[40];
+            snprintf(name, sizeof(name), "pin_%03d", i);
+            many_pins.push_back(mkPin(i, OUTPUT, 0, 0, name));
+            many_cfg.push_back({{"gpio", i}, {"mode", 1}, {"name", name}});
+        }
+        warnings.clear();
+        const std::vector<PIN_SURFACE> many = gpioBuildSurfaces(many_cfg, many_pins, {}, warnings);
+        const Json_de full = gpioBuildAdvert(many_pins, many, {}, "1.6.4", warnings);
+        CHECK(full.dump().size() > CAP_ADVERT_MAX_BYTES - 256,
+              "200 pins overflow the advert: " + std::to_string(full.dump().size()));
+
+        Json_de shrunk = full;
+        const uint stages = gpioAdvertShrink(shrunk, CAP_ADVERT_MAX_BYTES - 256);
+        CHECK(stages >= 1 && shrunk["actions"].size() == 2
+              && shrunk["actions"].contains("write") && shrunk["actions"].contains("read"),
+              "stage 1 drops the per-pin actions, keeps write+read");
+        CHECK(shrunk.contains("event_patterns"), "event_patterns are never dropped");
+        CHECK(shrunk.contains("resources") == (stages < 2),
+              "resources survive stage 1, go at stage 2");
+        CHECK(de::comm::capValidateAdvert(shrunk, err),
+              "shrunk advert validates: " + err);
+
+        // a tiny forced cap exercises stage 2 deterministically
+        Json_de shrunk2 = full;
+        CHECK(gpioAdvertShrink(shrunk2, 2000) == 2 && !shrunk2.contains("resources"),
+              "forced cap drops resources after actions");
+        CHECK(shrunk2.contains("event_patterns") && shrunk2["actions"].size() == 2,
+              "stage 2 still keeps patterns + write/read");
+        CHECK(de::comm::capValidateAdvert(shrunk2, err),
+              "stage-2 advert validates: " + err);
+    }
+}
+
+/**
+ * @brief TASK-PF-02: the advert's "resources" + "event_patterns" must
+ * agree with the gpioEdgeEvents / gpioPlanCommand tables - a command
+ * verb's "res" is exactly the kinds that accept it, a fact verb's the
+ * kinds that can emit it. resources lists only event-enabled,
+ * non-collided surfaces.
+ */
+static void testAdvertEventPatterns ()
+{
+    std::vector<std::string> warnings;
+    std::string err;
+
+    const std::vector<GPIO> pins = {
+        mkPin(3,  OUTPUT,     0, 0,    "led"),
+        mkPin(18, PWM_OUTPUT, 100, 1000, "servo"),
+        mkPin(21, INPUT,      0, 0,    "btn"),
+        mkPin(4,  OUTPUT,     0, 0,    "quiet"),   // events:false below
+        mkPin(5,  OUTPUT,     0, 0,    "gpio_6"),  // wins "gpio_6" (config order)
+        mkPin(6,  OUTPUT,     0, 0,    ""),        // collides -> no surface
+    };
+    const Json_de cfg = Json_de::array({
+        {{"gpio", 3},  {"mode", 1}, {"name", "led"}},
+        {{"gpio", 18}, {"mode", 2}, {"value", 50}, {"width", 1000}, {"name", "servo"}},
+        {{"gpio", 21}, {"mode", 0}, {"name", "btn"}},
+        {{"gpio", 4},  {"mode", 1}, {"name", "quiet"}, {"events", false}},
+        {{"gpio", 5},  {"mode", 1}, {"name", "gpio_6"}},
+        {{"gpio", 6},  {"mode", 1}},
+    });
+
+    warnings.clear();
+    const std::vector<PIN_SURFACE> surfaces = gpioBuildSurfaces(cfg, pins, {}, warnings);
+    const Json_de advert = gpioBuildAdvert(pins, surfaces, {}, "1.6.4", warnings);
+    CHECK(de::comm::capValidateAdvert(advert, err), "pattern advert validates: " + err);
+
+    // resources = the event-enabled, non-collided surfaces
+    CHECK(advert["resources"] == Json_de({{"led","out"},{"servo","pwm"},{"btn","in"},{"gpio_6","out"}}),
+          "resources list every surfaced pin: " + advert["resources"].dump());
+    CHECK(!advert["resources"].contains("quiet"), "events:false pin absent from resources");
+    // the desc text stays for older GCSes
+    CHECK(advert["desc"].get<std::string>().find("went_on") != std::string::npos,
+          "desc keeps the pattern text");
+
+    using de::comm::capMatchEventPattern;
+    const auto fact = [&](const char* key, const char* verb) {
+        return capMatchEventPattern(advert, key, verb, "fact") != nullptr;
+    };
+    const auto cmd = [&](const char* key, const char* verb) {
+        return capMatchEventPattern(advert, key, verb, "command") != nullptr;
+    };
+
+    const PIN_SURFACE* led   = findByKey(surfaces, "led");
+    const PIN_SURFACE* servo = findByKey(surfaces, "servo");
+    const PIN_SURFACE* btn   = findByKey(surfaces, "btn");
+
+    // facts: every verb gpioEdgeEvents can emit for a surface is an
+    // advertised fact pattern covering that surface's class
+    for (const auto& ev : gpioEdgeEvents(*led, mkChange(3, OUTPUT, 0, 1, 0, 0)))
+        CHECK(fact("led", ev.first.c_str()), "led emits advertised fact " + ev.first);
+    for (const auto& ev : gpioEdgeEvents(*btn, mkChange(21, INPUT, 0, 1, 0, 0, CAUSE_INPUT)))
+        CHECK(fact("btn", ev.first.c_str()), "btn emits advertised fact " + ev.first);
+    auto pwm_evs = gpioEdgeEvents(*servo, mkChange(18, PWM_OUTPUT, 100, 100, 0, 512));
+    for (const auto& ev : gpioEdgeEvents(*servo, mkChange(18, PWM_OUTPUT, 100, 100, 512, 800)))
+        pwm_evs.push_back(ev);
+    for (const auto& ev : pwm_evs)
+        CHECK(fact("servo", ev.first.c_str()), "servo emits advertised fact " + ev.first);
+    CHECK(fact("led", "went_on") && fact("led", "went_off") && !fact("led", "changed"),
+          "digital facts: went_on/went_off, no changed");
+    CHECK(fact("btn", "went_on") && fact("btn", "went_off") && !fact("btn", "changed"),
+          "input facts: went_on/went_off, no changed");
+    CHECK(fact("servo", "went_on") && fact("servo", "went_off") && fact("servo", "changed"),
+          "pwm facts: all three");
+
+    // commands: gpioPlanCommand's accept/reject per kind is exactly the
+    // pattern's "res" whitelist; inputs take none
+    const GPIO off_pin = mkPin(3, OUTPUT, 0, 0, "led");
+    const GPIO pwm_pin = mkPin(18, PWM_OUTPUT, 50, 300, "servo");
+    const GPIO in_pin  = mkPin(21, INPUT, 0, 0, "btn");
+    const struct { const PIN_SURFACE* s; const GPIO* g; const char* key; } probes[] = {
+        {led, &off_pin, "led"}, {servo, &pwm_pin, "servo"}, {btn, &in_pin, "btn"},
+    };
+    const Json_de payloads = {
+        {"on",     Json_de::object()},
+        {"off",    Json_de::object()},
+        {"toggle", Json_de::object()},
+        {"pulse",  Json_de::object()},
+        {"set",    {{"v", 512}}},
+    };
+    std::string why;
+    for (const auto& p : probes)
+    {
+        for (auto it = payloads.begin(); it != payloads.end(); ++it)
+        {
+            const bool accepts =
+                gpioPlanCommand(*p.s, *p.g, it.key(), it.value(), why).has_value();
+            CHECK(accepts == cmd(p.key, it.key().c_str()),
+                  std::string("advert/table disagree on ") + p.key + "." + it.key());
+        }
+    }
+
+    // an unsurfaced key matches nothing while "resources" is present
+    CHECK(!fact("nosuch", "went_on") && !cmd("nosuch", "on"),
+          "unknown key matches no pattern");
+    // a fact verb is not a command and vice versa
+    CHECK(!cmd("led", "went_on") && !fact("led", "on"),
+          "kinds do not cross");
 }
 
 /**
@@ -729,6 +876,7 @@ int main ()
     testPlanCommand();
     testPwmFreq();
     testPinActionsAdvert();
+    testAdvertEventPatterns();
     testReservedReleasePin();
     testDebounce();
     testPulseRestore();

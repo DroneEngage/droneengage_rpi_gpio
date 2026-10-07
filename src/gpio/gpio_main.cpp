@@ -140,11 +140,15 @@ void de::gpio::CGPIOMain::setupCapabilities (const std::string& ver)
 
     std::vector<std::string> adverts;
     Json_de gpio_advert = gpioBuildAdvert(pins, m_surfaces, m_reserved_pins, ver, surface_warnings);
-    if (gpio_advert.dump().size() > CAP_ADVERT_MAX_BYTES - 256)
+    // PF-02: shrinking keeps "resources" when the per-pin actions alone
+    // blow the limit; they go only when even then it does not fit
+    const uint shrink = gpioAdvertShrink(gpio_advert, CAP_ADVERT_MAX_BYTES - 256);
+    if (shrink > 0)
     {
-        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "gpio advert too large; per-pin actions dropped"
+        std::cout << _ERROR_CONSOLE_BOLD_TEXT_
+                  << "gpio advert too large; per-pin actions dropped"
+                  << (shrink > 1 ? ", then resources" : "")
                   << _NORMAL_CONSOLE_TEXT_ << std::endl;
-        gpio_advert = gpioBuildAdvert(pins, {}, m_reserved_pins, ver, surface_warnings);
     }
     adverts.push_back(gpio_advert.dump());
 

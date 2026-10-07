@@ -83,10 +83,24 @@ static void testGpioAdvert ()
     CHECK(gpioStateValue(samplePins()[2]) == 1000, "PWM state value is the width");
     CHECK(gpioStateValue(samplePins()[0]) == 1, "output state value is the level");
 
+    // PF-02: event_patterns are advertised even on the surface-less
+    // fallback advert (they describe the verb vocabulary); "resources"
+    // only exists when a pin has an event surface
+    CHECK(advert.contains("event_patterns")
+          && advert["event_patterns"].contains("*.went_on")
+          && advert["event_patterns"]["*.went_on"]["kind"] == "fact",
+          "event_patterns advertised on the base advert");
+    CHECK(advert["event_patterns"]["*.on"]["kind"] == "command",
+          "command patterns marked kind:command");
+    CHECK(!advert.contains("resources"), "no resources without surfaces");
+    CHECK(advert["desc"].get<std::string>().find("gpio.<pin>.went_on") != std::string::npos,
+          "desc keeps the pattern text for older GCSes");
+
     // no pins -> still a valid advert (actions only)
     const Json_de empty = gpioBuildAdvert({}, {}, {}, "1.6.4", warnings);
     CHECK(capValidateAdvert(empty, err), "empty-pins advert must validate: " + err);
     CHECK(!empty.contains("state"), "no state without output pins");
+    CHECK(!empty.contains("resources"), "no resources without pins");
 }
 
 static void testPayloadConfig ()

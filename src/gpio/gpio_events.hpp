@@ -388,6 +388,50 @@ typedef struct WRITE_OP
 
 
 /**
+ * @brief the resource class a surface's kind advertises in "resources"
+ * (TASK-PF-02) - the wire names the event_patterns "res" lists use.
+ */
+inline const char* gpioResClass (const PIN_SURFACE::Kind kind)
+{
+    switch (kind)
+    {
+        case PIN_SURFACE::DIGITAL_OUT: return "out";
+        case PIN_SURFACE::PWM_OUT:     return "pwm";
+        case PIN_SURFACE::INPUT_PIN:   return "in";
+        case PIN_SURFACE::OTHER:
+        default:                       return "other";
+    }
+}
+
+
+/**
+ * @brief TASK-PF-02: shrink a too-large gpio advert in place. Order per
+ * the task spec: the per-pin actions go first (write/read stay - they
+ * are the base surface), then "resources"; "event_patterns" has a fixed
+ * size and "state" is the liveness surface, so both stay.
+ * @return stages applied (0 = fits, 1 = actions dropped, 2 = +resources)
+ */
+inline uint gpioAdvertShrink (Json_de& advert, const size_t max_bytes)
+{
+    if (advert.dump().size() <= max_bytes) return 0;
+
+    Json_de& actions = advert["actions"];
+    if (actions.is_object())
+    {
+        for (auto it = actions.begin(); it != actions.end();)
+        {
+            if (it.key() == "write" || it.key() == "read") ++it;
+            else it = actions.erase(it);
+        }
+    }
+    if (advert.dump().size() <= max_bytes) return 1;
+
+    advert.erase("resources");
+    return 2;
+}
+
+
+/**
  * @brief ns "gpio" advert. Wire names match the Phase-2 bridge and the v1
  * importer: write {pin, value, pwm?}, read {pin}. "pin" is a configured pin
  * name (-> n) or a GPIO number (-> p); names are listed in its desc since an
@@ -395,7 +439,9 @@ typedef struct WRITE_OP
  * for every surfaced output pin; pass an empty surfaces vector for the
  * base advert (the too-large fallback). The reserved payload_release pins
  * (empty set when none) stay out of the pin names and the state block
- * (TASK-EV-PAY).
+ * (TASK-EV-PAY). PF-02 adds "resources" + "event_patterns" so the dynamic
+ * gpio.<pin>.<verb> surface is machine-readable; the desc text stays for
+ * older GCSes.
  */
 inline Json_de gpioBuildAdvert (const std::vector<GPIO>& pins,
                                 const std::vector<PIN_SURFACE>& surfaces,
@@ -458,6 +504,42 @@ inline Json_de gpioBuildAdvert (const std::vector<GPIO>& pins,
         }}
     };
     if (!state.empty()) advert["state"] = state;
+
+    // TASK-PF-02: the dynamic <pin>.<verb> surface in advert form.
+    // "resources" lists the pins that have an event surface (events:true,
+    // key not collided and not reserved); "event_patterns" mirrors the
+    // gpioEdgeEvents / gpioPlanCommand verb tables - test_gpio_events
+    // asserts they agree.
+    const Json_de fact_payload =
+    {
+        {"v",   {{"type", "int"},    {"desc", "level for digital/input, width for PWM"}}},
+        {"src", {{"type", "string"}, {"desc", "the PIN_CHANGE cause"}}}
+    };
+    advert["event_patterns"] =
+    {
+        {"*.went_on",  {{"kind", "fact"}, {"payload", fact_payload}}},
+        {"*.went_off", {{"kind", "fact"}, {"payload", fact_payload}}},
+        {"*.changed",  {{"kind", "fact"}, {"res", {"pwm"}},
+                        {"payload", fact_payload}}},
+        {"*.on",       {{"kind", "command"}, {"res", {"out", "pwm"}}}},
+        {"*.off",      {{"kind", "command"}, {"res", {"out", "pwm"}}}},
+        {"*.toggle",   {{"kind", "command"}, {"res", {"out"}}}},
+        {"*.pulse",    {{"kind", "command"}, {"res", {"out"}},
+                        {"payload", {{"ms", {{"type", "int"}, {"optional", true},
+                                             {"min", 1}, {"max", GPIO_PULSE_MS_MAX},
+                                             {"desc", "assert, wait, restore"}}}}}}},
+        {"*.set",      {{"kind", "command"}, {"res", {"pwm"}},
+                        {"payload", {{"v", {{"type", "int"}, {"min", 0}, {"max", MAX_PWM},
+                                            {"desc", "PWM width"}}}}}}},
+    };
+
+    Json_de resources = Json_de::object();
+    for (const PIN_SURFACE& surface : surfaces)
+    {
+        if (surface.key.empty() || !surface.events) continue;
+        resources[surface.key] = gpioResClass(surface.kind);
+    }
+    if (!resources.empty()) advert["resources"] = resources;
 
     // one action per commandable config-time output pin (GE-04); the
     // reserved write/read names win, inputs and collided pins are skipped
