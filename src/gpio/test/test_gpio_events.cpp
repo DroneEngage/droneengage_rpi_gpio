@@ -515,6 +515,24 @@ static void testPinActionsAdvert ()
     CHECK(pwm_act["params"]["pwm"]["max"] == 1024, "pwm max 1024");
     CHECK(pwm_act["params"]["value"].value("optional", false), "value optional");
 
+    // TASK-PF-01: every per-pin action claims only its own pin;
+    // write/read keep the namespace claim (no "claim" key at all)
+    int per_pin = 0;
+    for (auto it = actions.begin(); it != actions.end(); ++it)
+    {
+        if (it.key() == "write" || it.key() == "read")
+        {
+            CHECK(!it.value().contains("claim"),
+                  it.key() + " keeps the namespace claim");
+            continue;
+        }
+        CHECK(it.value().value("claim", "") == "action",
+              it.key() + " claims only its pin");
+        ++per_pin;
+    }
+    CHECK(per_pin == 4, "four per-pin actions flagged, got "
+          + std::to_string(per_pin));
+
     CHECK(warnings.size() == 2, "collision + reserved warnings, got "
           + std::to_string(warnings.size()));
 

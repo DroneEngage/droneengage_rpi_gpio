@@ -571,6 +571,9 @@ inline Json_de gpioBuildAdvert (const std::vector<GPIO>& pins,
             {
                 {"desc", "switch " + label + " on/off, or pulse it"},
                 {"timeout_s", 5},
+                // TASK-PF-01: a per-pin action touches only this pin -
+                // the supervisor may scope its claim to gpio.<key>
+                {"claim", "action"},
                 {"params", {
                     {"on",       {{"type", "bool"}, {"desc", "logical level (active_low aware)"}}},
                     {"pulse_ms", {{"type", "int"}, {"optional", true}, {"min", 1}, {"max", GPIO_PULSE_MS_MAX},
@@ -583,6 +586,7 @@ inline Json_de gpioBuildAdvert (const std::vector<GPIO>& pins,
             advert["actions"][surface.key] =
             {
                 {"desc", "set PWM width of " + label + " (0 = off)"},
+                {"claim", "action"},   // TASK-PF-01: per-pin claim scope
                 {"params", {
                     {"pwm",   {{"type", "int"}, {"min", 0}, {"max", MAX_PWM}}},
                     {"value", {{"type", "int"}, {"optional", true}, {"min", 1},
