@@ -27,6 +27,8 @@ typedef enum {
 #define INPUT 0
 #define OUTPUT 1
 #define PWM_OUTPUT 2
+#else
+#include <wiringPi.h>
 #endif
 
 /**
