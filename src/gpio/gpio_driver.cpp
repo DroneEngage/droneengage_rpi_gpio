@@ -154,7 +154,7 @@ bool CGPIODriver::initGPIOFromConfigFile()
 
             if (pin.contains("name"))
             {
-                gpio.pin_name = pin["name"].get<std::string>();
+                gpio.pin_name = gpioNormalizePinName(pin["name"].get<std::string>());
             }
             
             configurePort(gpio);

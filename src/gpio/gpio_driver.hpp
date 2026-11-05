@@ -1,6 +1,8 @@
 #ifndef GPIO_DRIVER_H_
 #define GPIO_DRIVER_H_
 
+#include <algorithm>
+#include <cctype>
 #include <functional>
 #include <iostream>
 #include <mutex>
@@ -53,6 +55,34 @@ typedef struct GPIO{
         ENUM_GPIO_TYPE gpio_type;
         std::string pin_name;
     } GPIO;
+
+
+/**
+ * @brief Well-known pin names are lowercase (mission_planner/PROTOCOL.md
+ * registry). Config and command names are accepted in any case and
+ * normalized, never rejected for case.
+ */
+inline std::string gpioNormalizePinName (const std::string& name)
+{
+    std::string normalized = name;
+    std::transform(normalized.begin(), normalized.end(), normalized.begin(),
+                   [](unsigned char c){ return static_cast<char>(std::tolower(c)); });
+    return normalized;
+}
+
+
+/**
+ * @brief 6520 single-pin status after a PORT_WRITE: only a GENERIC pin
+ * emits, and only on a real change. A SYSTEM pin is module-owned
+ * (well-known names registry) - a write to it sends no status event.
+ */
+inline bool gpioWriteTriggersStatusEvent (const GPIO& gpio, const uint new_value, const uint new_pwm_width)
+{
+    if (gpio.gpio_type == ENUM_GPIO_TYPE::SYSTEM) return false;
+    if (gpio.pin_mode == OUTPUT)     return gpio.pin_value != new_value;
+    if (gpio.pin_mode == PWM_OUTPUT) return gpio.pin_pwm_width != new_pwm_width;
+    return false;
+}
 
 
 /**

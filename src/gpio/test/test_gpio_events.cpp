@@ -883,6 +883,28 @@ static void testPulseRestore ()
     CHECK(!gpioPulseShouldRestore(3, 4), "bumped generation -> no restore");
 }
 
+static void testWellKnownNames ()
+{
+    // AN-0117 registry: a write to a SYSTEM pin emits no 6520 status
+    // event; a GENERIC pin emits only on a real change.
+    const GPIO power = mkPin(2, OUTPUT, 0, 0, "power_led", SYSTEM);
+    CHECK(!gpioWriteTriggersStatusEvent(power, 1, 0), "SYSTEM digital write emits nothing");
+    const GPIO led = mkPin(4, PWM_OUTPUT, 100, 500, "connection_led", SYSTEM);
+    CHECK(!gpioWriteTriggersStatusEvent(led, 100, 700), "SYSTEM PWM write emits nothing");
+    const GPIO flash = mkPin(3, OUTPUT, 0, 0, "camera_flash");
+    CHECK(gpioWriteTriggersStatusEvent(flash, 1, 0), "GENERIC changed write emits");
+    CHECK(!gpioWriteTriggersStatusEvent(flash, 0, 0), "GENERIC same-level write stays silent");
+    const GPIO strobe = mkPin(18, PWM_OUTPUT, 100, 500, "flash_strobe");
+    CHECK(gpioWriteTriggersStatusEvent(strobe, 100, 700), "GENERIC PWM width change emits");
+    CHECK(!gpioWriteTriggersStatusEvent(strobe, 100, 500), "GENERIC PWM same width stays silent");
+
+    // config names are accepted in any case and stored lowercase.
+    CHECK(gpioNormalizePinName("CAMERA_FLASH") == "camera_flash", "uppercase config name loads lowercase");
+    CHECK(gpioNormalizePinName("Flash_Strobe") == "flash_strobe", "mixed case normalized");
+    CHECK(gpioNormalizePinName("camera_flash") == "camera_flash", "lowercase unchanged");
+    CHECK(gpioNormalizePinName("").empty(), "empty stays empty");
+}
+
 int main ()
 {
     testBuildSurfaces();
@@ -898,6 +920,7 @@ int main ()
     testReservedReleasePin();
     testDebounce();
     testPulseRestore();
+    testWellKnownNames();
 
     if (failures == 0) std::cout << "test_gpio_events: all passed" << std::endl;
     return failures == 0 ? 0 : 1;

@@ -93,7 +93,7 @@ void CGPIOParser::parseCommand(Json_de &andruav_message, const char *full_messag
                         }
                         if (cmd.contains("n") && cmd["n"].is_string())
                         {
-                            gpio.pin_name = cmd["n"].get<std::string>();
+                            gpio.pin_name = gpioNormalizePinName(cmd["n"].get<std::string>());
                         }
                         m_gpio_driver.configurePort (gpio);
 
@@ -122,7 +122,7 @@ void CGPIOParser::parseCommand(Json_de &andruav_message, const char *full_messag
                         bool found = false;
                         if (cmd.contains("n")) {
                             // Priority for named GPIO
-                            found = m_gpio_driver.getGPIOCopyByName(cmd["n"].get<std::string>(), gpio);
+                            found = m_gpio_driver.getGPIOCopyByName(gpioNormalizePinName(cmd["n"].get<std::string>()), gpio);
                         } else if (cmd.contains("p")) {
                             // Fallback to GPIO number
                             found = m_gpio_driver.getGPIOCopyByNumber(cmd["p"].get<uint>(), gpio);
@@ -138,20 +138,14 @@ void CGPIOParser::parseCommand(Json_de &andruav_message, const char *full_messag
                         
                         // Handle GPIO write based on mode
                         if (gpio.pin_mode == OUTPUT) {
-                            if (gpio.pin_value != value) 
-                            {
-                                if (gpio.pin_name != "power_led")
-                                {
-                                    trigger_event = true;
-                                }
-                            }
+                            trigger_event = gpioWriteTriggersStatusEvent(gpio, value, 0);
                             de::gpio::CGPIOMain::getInstance().writeLegacy(gpio.pin_number, value, false, 0);
                         } else if (gpio.pin_mode == PWM_OUTPUT) {
                             // PWM mode requires PWM width
                             if (!cmd.contains("d")) return;
 
                             const uint pwm_width = cmd["d"].get<uint>();
-                            if (gpio.pin_pwm_width != pwm_width) trigger_event = true;
+                            trigger_event = gpioWriteTriggersStatusEvent(gpio, value, pwm_width);
 
                             de::gpio::CGPIOMain::getInstance().writeLegacy(gpio.pin_number, value, true, pwm_width);
                         }

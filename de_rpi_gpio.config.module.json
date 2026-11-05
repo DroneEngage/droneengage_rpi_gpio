@@ -30,6 +30,12 @@
       GENERIC            0
       SYSTEM             1
       
+      Pin names are stored lowercase - any case is accepted, never an
+      error. Well-known names (power_led, connection_led, camera_flash,
+      flash_strobe, screen_flash, vibrate) are listed in
+      mission_planner/PROTOCOL.md. A write to a SYSTEM pin emits no
+      GPIO_STATUS event.
+      
 
     
 
