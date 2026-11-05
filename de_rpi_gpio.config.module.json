@@ -76,6 +76,17 @@
       "gpio_type": 1,
       "name": "power_led"
     },
+    // Optional SYSTEM pin: de_comm blinks "connection_led" while the unit
+    // is online and drives it off while offline (same logic as power_led).
+    // The GPIO number depends on the board - set "gpio" to your LED pin
+    // and uncomment.
+    // {
+    //   "gpio": 4,
+    //   "mode": 1,
+    //   "value": 0,
+    //   "gpio_type": 1,
+    //   "name": "connection_led"
+    // },
     {
       "gpio": 3,
       "mode": 1,
