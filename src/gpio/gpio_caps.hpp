@@ -24,6 +24,41 @@ namespace de
 {
 namespace gpio
 {
+// capability wire names (de.cap/1) shared by the adverts, the invoke
+// handlers and the fire paths of both namespaces - a free-text typo
+// would compile and break the contract silently.
+constexpr const char* GPIO_CAP_NS             = "gpio";
+constexpr const char* GPIO_CAP_ACTION_WRITE   = "write";
+constexpr const char* GPIO_CAP_ACTION_READ    = "read";
+constexpr const char* GPIO_CAP_PIN            = "pin";
+constexpr const char* GPIO_CAP_VALUE          = "value";
+constexpr const char* GPIO_CAP_PWM            = "pwm";
+constexpr const char* GPIO_CAP_ON             = "on";
+constexpr const char* GPIO_CAP_PULSE_MS       = "pulse_ms";
+constexpr const char* GPIO_CAP_VERB_WENT_ON   = "went_on";
+constexpr const char* GPIO_CAP_VERB_WENT_OFF  = "went_off";
+constexpr const char* GPIO_CAP_VERB_CHANGED   = "changed";
+constexpr const char* GPIO_CAP_VERB_ON        = "on";
+constexpr const char* GPIO_CAP_VERB_OFF       = "off";
+constexpr const char* GPIO_CAP_VERB_TOGGLE    = "toggle";
+constexpr const char* GPIO_CAP_VERB_PULSE     = "pulse";
+constexpr const char* GPIO_CAP_VERB_SET       = "set";
+constexpr const char* GPIO_CAP_V              = "v";
+constexpr const char* GPIO_CAP_SRC            = "src";
+constexpr const char* GPIO_CAP_MS             = "ms";
+constexpr const char* GPIO_CAP_RES_OUT        = "out";
+constexpr const char* GPIO_CAP_RES_PWM        = "pwm";
+constexpr const char* GPIO_CAP_RES_IN         = "in";
+constexpr const char* GPIO_CAP_RES_OTHER      = "other";
+
+constexpr const char* PAYLOAD_CAP_NS             = "payload";
+constexpr const char* PAYLOAD_CAP_ACTION_RELEASE = "release";
+constexpr const char* PAYLOAD_CAP_EVENT_RELEASED = "released";
+constexpr const char* PAYLOAD_CAP_BAY            = "bay";
+constexpr const char* PAYLOAD_CAP_T              = "t";
+constexpr const char* PAYLOAD_CAP_SRC            = "src";
+constexpr const char* PAYLOAD_CAP_ARMED_PIN      = "armed_pin";
+
 
 /**
  * @brief state key for a pin: its name when it is a valid capability name,
@@ -302,69 +337,53 @@ inline bool gpioPinIsReserved (const GPIO& gpio, const std::set<std::string>& re
 inline Json_de payloadBuildAdvert (const std::vector<PAYLOAD_RELEASE_CONFIG>& bays,
                                    const std::string& ver)
 {
-    Json_de actions = Json_de::object();
-    Json_de release;
+    de::comm::CCapAdvert advert;
+    advert.reset(PAYLOAD_CAP_NS, "droneengage_rpi_gpio", ver);
+    advert.desc("facts: payload.released {t,bay?} and "
+                "payload.<bay>.released {t,src} once per release; "
+                "the payload namespace has no command events");
+
+    de::comm::CCapAction release;
     if (!bays.empty())
     {
         Json_de keys = Json_de::array();
         for (const PAYLOAD_RELEASE_CONFIG& bay : bays) keys.push_back(bay.key);
-        release =
-        {
-            {"desc", bays.size() == 1
-                ? "pulse the release pin '" + bays.front().name + "' for "
-                    + std::to_string(bays.front().pulse_ms) + " ms"
-                : "pulse a release pin for its pulse_ms ('bay' picks which)"},
-            {"timeout_s", 5},
-            {"params", {
-                {"bay", {
-                    {"type", "enum"},
-                    {"values", keys},
-                    {"optional", true},
-                    {"default", bays.front().key},
-                    {"desc", "bay to release; default '" + bays.front().key + "'"}
-                }}
-            }}
-        };
+        const std::string desc = bays.size() == 1
+            ? "pulse the release pin '" + bays.front().name + "' for "
+                + std::to_string(bays.front().pulse_ms) + " ms"
+            : "pulse a release pin for its pulse_ms ('bay' picks which)";
+        const std::string bay_desc =
+            "bay to release; default '" + bays.front().key + "'";
+        release.desc(desc.c_str()).timeout_s(5)
+            .param(PAYLOAD_CAP_BAY, de::comm::CCapParam(de::comm::CAP_TYPE_ENUM)
+                .values(keys).optional().defaultValue(bays.front().key)
+                .desc(bay_desc.c_str()));
         for (const PAYLOAD_RELEASE_CONFIG& bay : bays)
         {
-            actions[bay.key] =
-            {
-                {"desc", "release bay '" + bay.key + "': pulse pin '"
-                    + bay.name + "' for " + std::to_string(bay.pulse_ms) + " ms"},
-                {"timeout_s", 5}
-            };
+            const std::string d =
+                "release bay '" + bay.key + "': pulse pin '"
+                + bay.name + "' for " + std::to_string(bay.pulse_ms) + " ms";
+            advert.action(bay.key.c_str(), de::comm::CCapAction()
+                .desc(d.c_str()).timeout_s(5));
         }
     }
     else
     {
-        release = {{"desc", "pulse the release pin"}, {"timeout_s", 5}};
+        release.desc("pulse the release pin").timeout_s(5);
     }
-    actions["release"] = release;
+    advert.action(PAYLOAD_CAP_ACTION_RELEASE, release);
 
-    return
-    {
-        {"schema",  "de.cap/1"},
-        {"ns",      "payload"},
-        {"module",  "droneengage_rpi_gpio"},
-        {"ver",     ver},
-        {"desc",    "facts: payload.released {t,bay?} and "
-                    "payload.<bay>.released {t,src} once per release; "
-                    "the payload namespace has no command events"},
-        {"actions", actions},
-        {"events", {
-            {"released", {
-                {"desc", "payload released"},
-                {"payload", {
-                    {"t",   {{"type", "number"}, {"desc", "unix time, seconds"}}},
-                    {"bay", {{"type", "string"}, {"optional", true},
-                             {"desc", "released bay key"}}}
-                }}
-            }}
-        }},
-        {"state", {
-            {"armed_pin", {{"type", "string"}, {"desc", "first bay's release pin name"}}}
-        }}
-    };
+    advert.event(PAYLOAD_CAP_EVENT_RELEASED, de::comm::CCapEvent()
+        .desc("payload released")
+        .param(PAYLOAD_CAP_T,   de::comm::CCapParam(de::comm::CAP_TYPE_NUMBER)
+            .desc("unix time, seconds"))
+        .param(PAYLOAD_CAP_BAY, de::comm::CCapParam(de::comm::CAP_TYPE_STRING)
+            .optional().desc("released bay key")));
+
+    advert.state(PAYLOAD_CAP_ARMED_PIN, de::comm::CCapParam(de::comm::CAP_TYPE_STRING)
+        .desc("first bay's release pin name"));
+
+    return advert.getJSON();
 }
 
 

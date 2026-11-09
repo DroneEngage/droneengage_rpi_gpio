@@ -294,7 +294,7 @@ inline uint gpioRawFor (const PIN_SURFACE& surface, const bool on)
  */
 inline bool gpioParseEventName (const std::string& d, std::string& key, std::string& verb)
 {
-    static const std::string prefix = "gpio.";
+    static const std::string prefix = std::string(GPIO_CAP_NS) + ".";
     if (d.compare(0, prefix.size(), prefix) != 0) return false;
 
     const std::string rest = d.substr(prefix.size());
@@ -353,19 +353,19 @@ inline std::vector<std::pair<std::string, Json_de>> gpioEdgeEvents (
     {
         Json_de payload =
         {
-            {"v",   is_pwm ? (int) new_level : (now ? 1 : 0)},
-            {"src", gpioCauseName(change.cause)}
+            {GPIO_CAP_V,   is_pwm ? (int) new_level : (now ? 1 : 0)},
+            {GPIO_CAP_SRC, gpioCauseName(change.cause)}
         };
-        out.push_back({now ? "went_on" : "went_off", payload});
+        out.push_back({now ? GPIO_CAP_VERB_WENT_ON : GPIO_CAP_VERB_WENT_OFF, payload});
     }
     else if (is_pwm && was && change.old_width != change.new_width)
     {
         Json_de payload =
         {
-            {"v",   (int) change.new_width},
-            {"src", gpioCauseName(change.cause)}
+            {GPIO_CAP_V,   (int) change.new_width},
+            {GPIO_CAP_SRC, gpioCauseName(change.cause)}
         };
-        out.push_back({"changed", payload});
+        out.push_back({GPIO_CAP_VERB_CHANGED, payload});
     }
 
     return out;
@@ -395,11 +395,11 @@ inline const char* gpioResClass (const PIN_SURFACE::Kind kind)
 {
     switch (kind)
     {
-        case PIN_SURFACE::DIGITAL_OUT: return "out";
-        case PIN_SURFACE::PWM_OUT:     return "pwm";
-        case PIN_SURFACE::INPUT_PIN:   return "in";
+        case PIN_SURFACE::DIGITAL_OUT: return GPIO_CAP_RES_OUT;
+        case PIN_SURFACE::PWM_OUT:     return GPIO_CAP_RES_PWM;
+        case PIN_SURFACE::INPUT_PIN:   return GPIO_CAP_RES_IN;
         case PIN_SURFACE::OTHER:
-        default:                       return "other";
+        default:                       return GPIO_CAP_RES_OTHER;
     }
 }
 
@@ -420,7 +420,7 @@ inline uint gpioAdvertShrink (Json_de& advert, const size_t max_bytes)
     {
         for (auto it = actions.begin(); it != actions.end();)
         {
-            if (it.key() == "write" || it.key() == "read") ++it;
+            if (it.key() == GPIO_CAP_ACTION_WRITE || it.key() == GPIO_CAP_ACTION_READ) ++it;
             else it = actions.erase(it);
         }
     }
@@ -450,7 +450,10 @@ inline Json_de gpioBuildAdvert (const std::vector<GPIO>& pins,
                                 std::vector<std::string>& warnings)
 {
     std::string names;
-    Json_de state = Json_de::object();
+    de::comm::CCapAdvert advert;
+    advert.reset(GPIO_CAP_NS, "droneengage_rpi_gpio", ver);
+    advert.desc("events: gpio.<pin>.went_on|went_off|changed {v,src}; commands: gpio.<pin>.on|off|toggle|pulse{ms}|set{v}");
+
     for (const GPIO& gpio : pins)
     {
         if (gpioPinIsReserved(gpio, reserved_pins)) continue;
@@ -461,15 +464,16 @@ inline Json_de gpioBuildAdvert (const std::vector<GPIO>& pins,
         }
         if (gpioIsOutput(gpio))
         {
-            state[gpioStateKey(gpio)] = {{"type", "int"},
-                                         {"desc", "GPIO " + std::to_string(gpio.pin_number)
-                                            + (gpio.pin_mode == PWM_OUTPUT ? " PWM width" : " level")}};
+            const std::string d = "GPIO " + std::to_string(gpio.pin_number)
+                + (gpio.pin_mode == PWM_OUTPUT ? " PWM width" : " level");
+            advert.state(gpioStateKey(gpio).c_str(),
+                de::comm::CCapParam(de::comm::CAP_TYPE_INT).desc(d.c_str()));
         }
         else if (gpio.pin_mode == INPUT)
         {
-            state[gpioStateKey(gpio)] = {{"type", "int"},
-                                         {"desc", "GPIO " + std::to_string(gpio.pin_number)
-                                            + " input level"}};
+            const std::string d = "GPIO " + std::to_string(gpio.pin_number) + " input level";
+            advert.state(gpioStateKey(gpio).c_str(),
+                de::comm::CCapParam(de::comm::CAP_TYPE_INT).desc(d.c_str()));
         }
     }
 
@@ -477,69 +481,56 @@ inline Json_de gpioBuildAdvert (const std::vector<GPIO>& pins,
         ? "GPIO number"
         : "pin name (" + names + ") or GPIO number";
 
-    const Json_de pin_param = {{"type", {"string", "int"}}, {"desc", pin_desc}};
+    const de::comm::CCapParam pin_param =
+        de::comm::CCapParam(Json_de{de::comm::CAP_TYPE_STRING, de::comm::CAP_TYPE_INT})
+            .desc(pin_desc.c_str());
 
-    Json_de advert =
-    {
-        {"schema",  "de.cap/1"},
-        {"ns",      "gpio"},
-        {"module",  "droneengage_rpi_gpio"},
-        {"ver",     ver},
-        {"desc",    "events: gpio.<pin>.went_on|went_off|changed {v,src}; commands: gpio.<pin>.on|off|toggle|pulse{ms}|set{v}"},
-        {"actions", {
-            {"write", {
-                {"desc", "set an output pin (value) or a PWM pin (value = frequency, pwm = width 0..1024)"},
-                {"params", {
-                    {"pin",   pin_param},
-                    {"value", {{"type", "int"}, {"min", 0}}},
-                    {"pwm",   {{"type", "int"}, {"optional", true}, {"min", 0}, {"max", MAX_PWM}, {"desc", "PWM width, PWM pins only"}}}
-                }}
-            }},
-            {"read", {
-                {"desc", "read an input pin"},
-                {"params", {
-                    {"pin", pin_param}
-                }}
-            }}
-        }}
-    };
-    if (!state.empty()) advert["state"] = state;
+    advert.action(GPIO_CAP_ACTION_WRITE, de::comm::CCapAction()
+        .desc("set an output pin (value) or a PWM pin (value = frequency, pwm = width 0..1024)")
+        .param(GPIO_CAP_PIN,   pin_param)
+        .param(GPIO_CAP_VALUE, de::comm::CCapParam(de::comm::CAP_TYPE_INT).min(0))
+        .param(GPIO_CAP_PWM,   de::comm::CCapParam(de::comm::CAP_TYPE_INT)
+            .optional().min(0).max(MAX_PWM).desc("PWM width, PWM pins only")));
+    advert.action(GPIO_CAP_ACTION_READ, de::comm::CCapAction()
+        .desc("read an input pin")
+        .param(GPIO_CAP_PIN, pin_param));
 
     // TASK-PF-02: the dynamic <pin>.<verb> surface in advert form.
     // "resources" lists the pins that have an event surface (events:true,
     // key not collided and not reserved); "event_patterns" mirrors the
     // gpioEdgeEvents / gpioPlanCommand verb tables - test_gpio_events
     // asserts they agree.
-    const Json_de fact_payload =
-    {
-        {"v",   {{"type", "int"},    {"desc", "level for digital/input, width for PWM"}}},
-        {"src", {{"type", "string"}, {"desc", "the PIN_CHANGE cause"}}}
+    const auto fact_pattern = []() {
+        return de::comm::CCapEvent().kind(de::comm::CAP_KIND_FACT)
+            .param(GPIO_CAP_V,   de::comm::CCapParam(de::comm::CAP_TYPE_INT)
+                .desc("level for digital/input, width for PWM"))
+            .param(GPIO_CAP_SRC, de::comm::CCapParam(de::comm::CAP_TYPE_STRING)
+                .desc("the PIN_CHANGE cause"));
     };
-    advert["event_patterns"] =
-    {
-        {"*.went_on",  {{"kind", "fact"}, {"payload", fact_payload}}},
-        {"*.went_off", {{"kind", "fact"}, {"payload", fact_payload}}},
-        {"*.changed",  {{"kind", "fact"}, {"res", {"pwm"}},
-                        {"payload", fact_payload}}},
-        {"*.on",       {{"kind", "command"}, {"res", {"out", "pwm"}}}},
-        {"*.off",      {{"kind", "command"}, {"res", {"out", "pwm"}}}},
-        {"*.toggle",   {{"kind", "command"}, {"res", {"out"}}}},
-        {"*.pulse",    {{"kind", "command"}, {"res", {"out"}},
-                        {"payload", {{"ms", {{"type", "int"}, {"optional", true},
-                                             {"min", 1}, {"max", GPIO_PULSE_MS_MAX},
-                                             {"desc", "assert, wait, restore"}}}}}}},
-        {"*.set",      {{"kind", "command"}, {"res", {"pwm"}},
-                        {"payload", {{"v", {{"type", "int"}, {"min", 0}, {"max", MAX_PWM},
-                                            {"desc", "PWM width"}}}}}}},
-    };
+    advert.eventPattern(("*." + std::string(GPIO_CAP_VERB_WENT_ON)).c_str(),  fact_pattern());
+    advert.eventPattern(("*." + std::string(GPIO_CAP_VERB_WENT_OFF)).c_str(), fact_pattern());
+    advert.eventPattern(("*." + std::string(GPIO_CAP_VERB_CHANGED)).c_str(),  fact_pattern().res({GPIO_CAP_RES_PWM}));
+    advert.eventPattern(("*." + std::string(GPIO_CAP_VERB_ON)).c_str(),       de::comm::CCapEvent()
+        .kind(de::comm::CAP_KIND_COMMAND).res({GPIO_CAP_RES_OUT, GPIO_CAP_RES_PWM}));
+    advert.eventPattern(("*." + std::string(GPIO_CAP_VERB_OFF)).c_str(),      de::comm::CCapEvent()
+        .kind(de::comm::CAP_KIND_COMMAND).res({GPIO_CAP_RES_OUT, GPIO_CAP_RES_PWM}));
+    advert.eventPattern(("*." + std::string(GPIO_CAP_VERB_TOGGLE)).c_str(),   de::comm::CCapEvent()
+        .kind(de::comm::CAP_KIND_COMMAND).res({GPIO_CAP_RES_OUT}));
+    advert.eventPattern(("*." + std::string(GPIO_CAP_VERB_PULSE)).c_str(),    de::comm::CCapEvent()
+        .kind(de::comm::CAP_KIND_COMMAND).res({GPIO_CAP_RES_OUT})
+        .param(GPIO_CAP_MS, de::comm::CCapParam(de::comm::CAP_TYPE_INT)
+            .optional().min(1).max(GPIO_PULSE_MS_MAX)
+            .desc("assert, wait, restore")));
+    advert.eventPattern(("*." + std::string(GPIO_CAP_VERB_SET)).c_str(),      de::comm::CCapEvent()
+        .kind(de::comm::CAP_KIND_COMMAND).res({GPIO_CAP_RES_PWM})
+        .param(GPIO_CAP_V, de::comm::CCapParam(de::comm::CAP_TYPE_INT)
+            .min(0).max(MAX_PWM).desc("PWM width")));
 
-    Json_de resources = Json_de::object();
     for (const PIN_SURFACE& surface : surfaces)
     {
         if (surface.key.empty() || !surface.events) continue;
-        resources[surface.key] = gpioResClass(surface.kind);
+        advert.resource(surface.key.c_str(), gpioResClass(surface.kind));
     }
-    if (!resources.empty()) advert["resources"] = resources;
 
     // one action per commandable config-time output pin (GE-04); the
     // reserved write/read names win, inputs and collided pins are skipped
@@ -558,7 +549,7 @@ inline Json_de gpioBuildAdvert (const std::vector<GPIO>& pins,
             ? "'" + gpio->pin_name + "'"
             : "GPIO " + std::to_string(surface.pin_number);
 
-        if (surface.key == "write" || surface.key == "read")
+        if (surface.key == GPIO_CAP_ACTION_WRITE || surface.key == GPIO_CAP_ACTION_READ)
         {
             warnings.push_back("pin " + label + " collides with reserved action gpio."
                 + surface.key + "; use gpio.write or events");
@@ -567,36 +558,33 @@ inline Json_de gpioBuildAdvert (const std::vector<GPIO>& pins,
 
         if (surface.kind == PIN_SURFACE::DIGITAL_OUT)
         {
-            advert["actions"][surface.key] =
-            {
-                {"desc", "switch " + label + " on/off, or pulse it"},
-                {"timeout_s", 5},
+            const std::string d = "switch " + label + " on/off, or pulse it";
+            advert.action(surface.key.c_str(), de::comm::CCapAction()
+                .desc(d.c_str())
+                .timeout_s(5)
                 // TASK-PF-01: a per-pin action touches only this pin -
                 // the supervisor may scope its claim to gpio.<key>
-                {"claim", "action"},
-                {"params", {
-                    {"on",       {{"type", "bool"}, {"desc", "logical level (active_low aware)"}}},
-                    {"pulse_ms", {{"type", "int"}, {"optional", true}, {"min", 1}, {"max", GPIO_PULSE_MS_MAX},
-                                  {"desc", "pulse instead: assert, wait, restore"}}}
-                }}
-            };
+                .claim(de::comm::CAP_CLAIM_ACTION)
+                .param(GPIO_CAP_ON,       de::comm::CCapParam(de::comm::CAP_TYPE_BOOL)
+                    .desc("logical level (active_low aware)"))
+                .param(GPIO_CAP_PULSE_MS, de::comm::CCapParam(de::comm::CAP_TYPE_INT)
+                    .optional().min(1).max(GPIO_PULSE_MS_MAX)
+                    .desc("pulse instead: assert, wait, restore")));
         }
         else
         {
-            advert["actions"][surface.key] =
-            {
-                {"desc", "set PWM width of " + label + " (0 = off)"},
-                {"claim", "action"},   // TASK-PF-01: per-pin claim scope
-                {"params", {
-                    {"pwm",   {{"type", "int"}, {"min", 0}, {"max", MAX_PWM}}},
-                    {"value", {{"type", "int"}, {"optional", true}, {"min", 1},
-                               {"desc", "frequency; default = configured"}}}
-                }}
-            };
+            const std::string d = "set PWM width of " + label + " (0 = off)";
+            advert.action(surface.key.c_str(), de::comm::CCapAction()
+                .desc(d.c_str())
+                .claim(de::comm::CAP_CLAIM_ACTION)   // TASK-PF-01: per-pin claim scope
+                .param(GPIO_CAP_PWM,   de::comm::CCapParam(de::comm::CAP_TYPE_INT)
+                    .min(0).max(MAX_PWM))
+                .param(GPIO_CAP_VALUE, de::comm::CCapParam(de::comm::CAP_TYPE_INT)
+                    .optional().min(1).desc("frequency; default = configured")));
         }
     }
 
-    return advert;
+    return advert.getJSON();
 }
 
 
@@ -641,36 +629,36 @@ inline std::optional<WRITE_OP> gpioPlanCommand (const PIN_SURFACE& surface,
 
     if (surface.kind == PIN_SURFACE::DIGITAL_OUT)
     {
-        if (verb == "on" || verb == "off")
+        if (verb == GPIO_CAP_VERB_ON || verb == GPIO_CAP_VERB_OFF)
         {
             return WRITE_OP{WRITE_OP::WRITE_LEVEL,
-                            gpioRawFor(surface, verb == "on"), 0, 0};
+                            gpioRawFor(surface, verb == GPIO_CAP_VERB_ON), 0, 0};
         }
-        if (verb == "toggle")
+        if (verb == GPIO_CAP_VERB_TOGGLE)
         {
             return WRITE_OP{WRITE_OP::WRITE_LEVEL,
                             gpioRawFor(surface, !gpioLogical(surface, now.pin_value)), 0, 0};
         }
-        if (verb == "pulse")
+        if (verb == GPIO_CAP_VERB_PULSE)
         {
             uint pulse_ms = surface.pulse_ms;
-            if (payload.contains("ms"))
+            if (payload.contains(GPIO_CAP_MS))
             {
-                if (!payload["ms"].is_number_integer()
-                    || payload["ms"].get<int>() < 1
-                    || payload["ms"].get<int>() > (int) GPIO_PULSE_MS_MAX)
+                if (!payload[GPIO_CAP_MS].is_number_integer()
+                    || payload[GPIO_CAP_MS].get<int>() < 1
+                    || payload[GPIO_CAP_MS].get<int>() > (int) GPIO_PULSE_MS_MAX)
                 {
                     why = "pulse ms must be 1.." + std::to_string(GPIO_PULSE_MS_MAX);
                     return std::nullopt;
                 }
-                pulse_ms = payload["ms"].get<uint>();
+                pulse_ms = payload[GPIO_CAP_MS].get<uint>();
             }
             return WRITE_OP{WRITE_OP::PULSE, 0, 0, pulse_ms};
         }
     }
     else
     {
-        if (verb == "on")
+        if (verb == GPIO_CAP_VERB_ON)
         {
             if (surface.on_width == 0)
             {
@@ -685,17 +673,17 @@ inline std::optional<WRITE_OP> gpioPlanCommand (const PIN_SURFACE& surface,
             }
             return WRITE_OP{WRITE_OP::WRITE_PWM, freq, surface.on_width, 0};
         }
-        if (verb == "off")
+        if (verb == GPIO_CAP_VERB_OFF)
         {
             // width 0 keeps a resolvable frequency; with none the write
             // is (0,0) - the pin is off either way
             return WRITE_OP{WRITE_OP::WRITE_PWM,
                             gpioPwmFreq(surface, now.pin_value, -1), 0, 0};
         }
-        if (verb == "set")
+        if (verb == GPIO_CAP_VERB_SET)
         {
-            if (!payload.contains("v") || !payload["v"].is_number_integer()
-                || payload["v"].get<int>() < 0 || payload["v"].get<int>() > (int) MAX_PWM)
+            if (!payload.contains(GPIO_CAP_V) || !payload[GPIO_CAP_V].is_number_integer()
+                || payload[GPIO_CAP_V].get<int>() < 0 || payload[GPIO_CAP_V].get<int>() > (int) MAX_PWM)
             {
                 why = "set needs v 0.." + std::to_string(MAX_PWM);
                 return std::nullopt;
@@ -707,7 +695,7 @@ inline std::optional<WRITE_OP> gpioPlanCommand (const PIN_SURFACE& surface,
                 return std::nullopt;
             }
             return WRITE_OP{WRITE_OP::WRITE_PWM, freq,
-                            payload["v"].get<uint>(), 0};
+                            payload[GPIO_CAP_V].get<uint>(), 0};
         }
     }
 
