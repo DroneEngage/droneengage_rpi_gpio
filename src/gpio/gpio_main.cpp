@@ -190,7 +190,7 @@ void de::gpio::CGPIOMain::setupCapabilities (const std::string& ver)
     if (!m_payload_bays.empty())
     {
         // armed_pin stays the first bay's pin (frozen state key)
-        facade.publishState("payload", {{"armed_pin", m_payload_bays.front().name}}, true);
+        facade.publishState(PAYLOAD_CAP_NS, {{PAYLOAD_CAP_ARMED_PIN, m_payload_bays.front().name}}, true);
     }
 }
 
@@ -233,7 +233,7 @@ void de::gpio::CGPIOMain::onPinChange (const PIN_CHANGE& change)
 void de::gpio::CGPIOMain::emitGpio (const std::string& key_verb, const Json_de& payload)
 {
     const std::string nonce =
-        CGPIO_Facade::getInstance().fireEvent("gpio", key_verb, payload);
+        CGPIO_Facade::getInstance().fireEvent(GPIO_CAP_NS, key_verb, payload);
     m_emitted_nonces.add(gpioDedupeKey("gpio." + key_verb, nonce));
 }
 
@@ -264,20 +264,20 @@ Json_de de::gpio::CGPIOMain::onCapabilityInvoke (const std::string& id, const st
 {
     (void) id;
 
-    if (ns == "gpio" && act == "write") return invokeWrite(params, err);
-    if (ns == "gpio" && act == "read")  return invokeRead(params, err);
-    if (ns == "payload" && act == "release" && !m_payload_bays.empty())
+    if (ns == GPIO_CAP_NS && act == GPIO_CAP_ACTION_WRITE) return invokeWrite(params, err);
+    if (ns == GPIO_CAP_NS && act == GPIO_CAP_ACTION_READ)  return invokeRead(params, err);
+    if (ns == PAYLOAD_CAP_NS && act == PAYLOAD_CAP_ACTION_RELEASE && !m_payload_bays.empty())
     {
         return invokeRelease(params, err);
     }
-    if (ns == "payload" && !m_payload_bays.empty())
+    if (ns == PAYLOAD_CAP_NS && !m_payload_bays.empty())
     {
         for (const PAYLOAD_RELEASE_CONFIG& bay : m_payload_bays)
         {
             if (act == bay.key) return invokeReleaseBay(bay, err);
         }
     }
-    if (ns == "gpio")
+    if (ns == GPIO_CAP_NS)
     {
         const PIN_SURFACE* surface = findSurfaceByKey(act);
         if (surface != nullptr
@@ -344,9 +344,9 @@ Json_de de::gpio::CGPIOMain::invokeWrite (const Json_de& params, std::string& er
     std::lock_guard<std::mutex> lock(m_write_lock);
 
     GPIO gpio;
-    if (!resolvePin(params["pin"], gpio, err)) return Json_de::object();
+    if (!resolvePin(params[GPIO_CAP_PIN], gpio, err)) return Json_de::object();
 
-    const uint value = params["value"].get<uint>();
+    const uint value = params[GPIO_CAP_VALUE].get<uint>();
     bool changed = false;
 
     // same driver calls as GPIO_ACTION PORT_WRITE
@@ -357,12 +357,12 @@ Json_de de::gpio::CGPIOMain::invokeWrite (const Json_de& params, std::string& er
     }
     else if (gpio.pin_mode == PWM_OUTPUT)
     {
-        if (!params.contains("pwm"))
+        if (!params.contains(GPIO_CAP_PWM))
         {
             err = "pin " + gpio.pin_name + " is PWM: 'pwm' width is required";
             return Json_de::object();
         }
-        const uint pwm_width = params["pwm"].get<uint>();
+        const uint pwm_width = params[GPIO_CAP_PWM].get<uint>();
         changed = (gpio.pin_pwm_width != pwm_width);
         m_gpio_driver.writePWM(gpio.pin_number, value, pwm_width, CAUSE_INVOKE);
     }
@@ -382,22 +382,22 @@ Json_de de::gpio::CGPIOMain::invokeWrite (const Json_de& params, std::string& er
         publishPinStateChanges();
     }
 
-    return {{"pin", gpioStateKey(gpio)}, {"value", gpioStateValue(gpio)}};
+    return {{GPIO_CAP_PIN, gpioStateKey(gpio)}, {GPIO_CAP_VALUE, gpioStateValue(gpio)}};
 }
 
 
 Json_de de::gpio::CGPIOMain::invokeRead (const Json_de& params, std::string& err)
 {
     GPIO gpio;
-    if (!resolvePin(params["pin"], gpio, err)) return Json_de::object();
+    if (!resolvePin(params[GPIO_CAP_PIN], gpio, err)) return Json_de::object();
 
     if (gpio.pin_mode != INPUT)
     {
         // outputs report the last written value
-        return {{"value", gpioStateValue(gpio)}};
+        return {{GPIO_CAP_VALUE, gpioStateValue(gpio)}};
     }
 
-    return {{"value", m_gpio_driver.readPin(gpio.pin_number)}};
+    return {{GPIO_CAP_VALUE, m_gpio_driver.readPin(gpio.pin_number)}};
 }
 
 
@@ -408,14 +408,14 @@ Json_de de::gpio::CGPIOMain::invokeRead (const Json_de& params, std::string& err
 Json_de de::gpio::CGPIOMain::invokeRelease (const Json_de& params, std::string& err)
 {
     std::string key;
-    if (params.contains("bay"))
+    if (params.contains(PAYLOAD_CAP_BAY))
     {
-        if (!params["bay"].is_string())
+        if (!params[PAYLOAD_CAP_BAY].is_string())
         {
             err = "payload.release 'bay' must be a string";
             return Json_de::object();
         }
-        key = params["bay"].get<std::string>();
+        key = params[PAYLOAD_CAP_BAY].get<std::string>();
     }
 
     const PAYLOAD_RELEASE_CONFIG* bay = nullptr;
@@ -466,14 +466,14 @@ Json_de de::gpio::CGPIOMain::invokeReleaseBay (const PAYLOAD_RELEASE_CONFIG& bay
 
     const double t = get_time_usec() / 1000000.0;
     CGPIO_Facade& facade = CGPIO_Facade::getInstance();
-    facade.fireEvent("payload", "released", {{"t", t}, {"bay", bay.key}});
-    facade.fireEvent("payload", bay.key + ".released",
-                     {{"t", t}, {"src", "invoke"}});
+    facade.fireEvent(PAYLOAD_CAP_NS, PAYLOAD_CAP_EVENT_RELEASED, {{PAYLOAD_CAP_T, t}, {PAYLOAD_CAP_BAY, bay.key}});
+    facade.fireEvent(PAYLOAD_CAP_NS, bay.key + "." + PAYLOAD_CAP_EVENT_RELEASED,
+                     {{PAYLOAD_CAP_T, t}, {PAYLOAD_CAP_SRC, "invoke"}});
     std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "payload.release: pulsed " << bay.name
               << " (bay " << bay.key << ") for " << bay.pulse_ms << " ms"
               << _NORMAL_CONSOLE_TEXT_ << std::endl;
 
-    return {{"released", true}, {"t", t}, {"bay", bay.key}};
+    return {{PAYLOAD_CAP_EVENT_RELEASED, true}, {PAYLOAD_CAP_T, t}, {PAYLOAD_CAP_BAY, bay.key}};
 }
 
 
@@ -488,23 +488,23 @@ Json_de de::gpio::CGPIOMain::invokePin (const PIN_SURFACE& surface,
 {
     if (surface.kind == PIN_SURFACE::DIGITAL_OUT)
     {
-        if (!params.contains("on") || !params["on"].is_boolean())
+        if (!params.contains(GPIO_CAP_ON) || !params[GPIO_CAP_ON].is_boolean())
         {
             err = "gpio." + surface.key + " needs 'on' (bool)";
             return Json_de::object();
         }
-        const bool on = params["on"].get<bool>();
+        const bool on = params[GPIO_CAP_ON].get<bool>();
 
-        if (params.contains("pulse_ms"))
+        if (params.contains(GPIO_CAP_PULSE_MS))
         {
             if (!on)
             {
                 err = "gpio." + surface.key + ": a pulse asserts the on-level, 'on' must be true";
                 return Json_de::object();
             }
-            if (!params["pulse_ms"].is_number_integer()
-                || params["pulse_ms"].get<int>() < 1
-                || params["pulse_ms"].get<int>() > (int) GPIO_PULSE_MS_MAX)
+            if (!params[GPIO_CAP_PULSE_MS].is_number_integer()
+                || params[GPIO_CAP_PULSE_MS].get<int>() < 1
+                || params[GPIO_CAP_PULSE_MS].get<int>() > (int) GPIO_PULSE_MS_MAX)
             {
                 err = "gpio." + surface.key + ": pulse_ms must be 1.."
                     + std::to_string(GPIO_PULSE_MS_MAX);
@@ -532,7 +532,7 @@ Json_de de::gpio::CGPIOMain::invokePin (const PIN_SURFACE& surface,
             // pulse's restore too; blocking like payload.release: the
             // result goes out after the pin is back at its previous level
             const PULSE_IN_FLIGHT in_flight(*this, surface.pin_number);
-            runPulse(surface, params["pulse_ms"].get<uint>());
+            runPulse(surface, params[GPIO_CAP_PULSE_MS].get<uint>());
         }
         else
         {
@@ -542,26 +542,26 @@ Json_de de::gpio::CGPIOMain::invokePin (const PIN_SURFACE& surface,
 
         GPIO now;
         m_gpio_driver.getGPIOCopyByNumber(surface.pin_number, now);
-        return {{"pin",   surface.key},
-                {"on",    gpioLogical(surface, now.pin_value)},
-                {"value", now.pin_value}};
+        return {{GPIO_CAP_PIN,   surface.key},
+                {GPIO_CAP_ON,    gpioLogical(surface, now.pin_value)},
+                {GPIO_CAP_VALUE, now.pin_value}};
     }
 
     // PWM_OUT
-    if (!params.contains("pwm") || !params["pwm"].is_number_integer())
+    if (!params.contains(GPIO_CAP_PWM) || !params[GPIO_CAP_PWM].is_number_integer())
     {
         err = "gpio." + surface.key + " needs 'pwm' (int 0.." + std::to_string(MAX_PWM) + ")";
         return Json_de::object();
     }
-    const uint width = params["pwm"].get<uint>();
+    const uint width = params[GPIO_CAP_PWM].get<uint>();
 
     GPIO now;
     m_gpio_driver.getGPIOCopyByNumber(surface.pin_number, now);
     int explicit_freq = -1;
-    if (params.contains("value") && params["value"].is_number_integer()
-        && params["value"].get<int>() >= 1)
+    if (params.contains(GPIO_CAP_VALUE) && params[GPIO_CAP_VALUE].is_number_integer()
+        && params[GPIO_CAP_VALUE].get<int>() >= 1)
     {
-        explicit_freq = params["value"].get<int>();
+        explicit_freq = params[GPIO_CAP_VALUE].get<int>();
     }
     // explicit param -> live frequency -> configured on_freq; with none
     // the write would only zero the pin, so the action errors instead
@@ -578,7 +578,7 @@ Json_de de::gpio::CGPIOMain::invokePin (const PIN_SURFACE& surface,
     }
 
     m_gpio_driver.getGPIOCopyByNumber(surface.pin_number, now);
-    return {{"pin", surface.key}, {"value", now.pin_pwm_width}};
+    return {{"pin", surface.key}, {GPIO_CAP_VALUE, now.pin_pwm_width}};
 }
 
 
@@ -842,6 +842,6 @@ void de::gpio::CGPIOMain::publishPinStateChanges ()
     if (changed.empty()) return;
 
     m_last_state = now;
-    CGPIO_Facade::getInstance().publishState("gpio", changed, full);
+    CGPIO_Facade::getInstance().publishState(GPIO_CAP_NS, changed, full);
 }
 
