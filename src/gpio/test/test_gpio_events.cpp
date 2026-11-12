@@ -905,6 +905,55 @@ static void testWellKnownNames ()
     CHECK(gpioNormalizePinName("").empty(), "empty stays empty");
 }
 
+/**
+ * @brief GL-0257: mic_led and camera_led are well-known SYSTEM names in
+ * the AN-0117 registry - on while the microphone / video stream is live,
+ * driven by the module that owns the stream, never by an operator. A
+ * config that names pins "MIC_LED" / "CAMERA_LED" loads them lowercase
+ * with no error, and a write to either sends no GPIO_STATUS event.
+ */
+static void testStreamLedNames ()
+{
+    // the pins[] entries a board config carries; the pin number is
+    // board-dependent, so only the names and gpio_type are fixed
+    const Json_de cfg = Json_de::array({
+        {{"gpio", 4},  {"mode", 1}, {"value", 0}, {"gpio_type", 1}, {"name", "MIC_LED"}},
+        {{"gpio", 17}, {"mode", 1}, {"value", 0}, {"gpio_type", 1}, {"name", "CAMERA_LED"}},
+    });
+
+    // the same name handling initGPIOFromConfigFile applies to "name"
+    const std::vector<GPIO> pins = {
+        mkPin(4,  OUTPUT, 0, 0,
+              gpioNormalizePinName(cfg[0]["name"].get<std::string>()), SYSTEM),
+        mkPin(17, OUTPUT, 0, 0,
+              gpioNormalizePinName(cfg[1]["name"].get<std::string>()), SYSTEM),
+    };
+    CHECK(pins[0].pin_name == "mic_led" && pins[0].gpio_type == SYSTEM,
+          "config 'MIC_LED' loads as SYSTEM pin 'mic_led'");
+    CHECK(pins[1].pin_name == "camera_led" && pins[1].gpio_type == SYSTEM,
+          "config 'CAMERA_LED' loads as SYSTEM pin 'camera_led'");
+
+    std::vector<std::string> warnings;
+    const std::vector<PIN_SURFACE> surfaces = gpioBuildSurfaces(cfg, pins, {}, warnings);
+    CHECK(warnings.empty(), "stream-LED config loads with no warnings, got "
+          + std::to_string(warnings.size()));
+    const PIN_SURFACE* mic = findByKey(surfaces, "mic_led");
+    const PIN_SURFACE* cam = findByKey(surfaces, "camera_led");
+    CHECK(mic && mic->pin_number == 4 && !mic->events,
+          "mic_led surfaces under its key, events off");
+    CHECK(cam && cam->pin_number == 17 && !cam->events,
+          "camera_led surfaces under its key, events off");
+
+    // a real-change write to either SYSTEM pin sends no GPIO_STATUS
+    CHECK(!gpioWriteTriggersStatusEvent(pins[0], 1, 0),
+          "write to mic_led sends no GPIO_STATUS event");
+    CHECK(!gpioWriteTriggersStatusEvent(pins[1], 1, 0),
+          "write to camera_led sends no GPIO_STATUS event");
+    const GPIO generic = mkPin(3, OUTPUT, 0, 0, "camera_flash");
+    CHECK(gpioWriteTriggersStatusEvent(generic, 1, 0),
+          "GENERIC write still sends GPIO_STATUS");
+}
+
 int main ()
 {
     testBuildSurfaces();
@@ -921,6 +970,7 @@ int main ()
     testDebounce();
     testPulseRestore();
     testWellKnownNames();
+    testStreamLedNames();
 
     if (failures == 0) std::cout << "test_gpio_events: all passed" << std::endl;
     return failures == 0 ? 0 : 1;
