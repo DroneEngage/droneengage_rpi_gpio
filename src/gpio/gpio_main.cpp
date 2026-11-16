@@ -359,16 +359,50 @@ bool de::gpio::CGPIOMain::resolvePin (const Json_de& pin, GPIO& gpio, std::strin
 
 
 /**
- * @brief legacy GPIO_ACTION PORT_WRITE: the driver write goes under
- * m_write_lock like every other write, so it cannot slip between a
- * pulse's generation check and its restore.
+ * @brief legacy GPIO_ACTION PORT_WRITE: a reserved (release) pin refuses
+ * the write (D6 - the operator panel can never actuate the release); the
+ * driver write goes under m_write_lock like every other write, so it
+ * cannot slip between a pulse's generation check and its restore.
  */
-void de::gpio::CGPIOMain::writeLegacy (const uint pin_number, const uint value,
+bool de::gpio::CGPIOMain::writeLegacy (const uint pin_number, const uint value,
                                        const bool pwm, const uint pwm_width)
 {
+    GPIO gpio;
+    std::string why;
+    if (m_gpio_driver.getGPIOCopyByNumber(pin_number, gpio)
+        && !CGpioInterlock::legacyWriteAllowed(gpio, m_reserved_pins, why))
+    {
+        logEventOnce(gpio.pin_name, "GPIO_ACTION", why);
+        return false;
+    }
+
     std::lock_guard<std::mutex> lock(m_write_lock);
     if (pwm) m_gpio_driver.writePWM(pin_number, value, pwm_width);
     else     m_gpio_driver.writePin(pin_number, value);
+    return true;
+}
+
+
+/**
+ * @brief D6: legacy GPIO_ACTION PORT_CONFIG gate. The reservation is by
+ * pin name, so the driver's current copy decides; an unknown pin may
+ * still not take a reserved name.
+ */
+bool de::gpio::CGPIOMain::legacyConfigAllowed (const GPIO& candidate,
+                                               std::string& why) const
+{
+    GPIO existing;
+    if (m_gpio_driver.getGPIOCopyByNumber(candidate.pin_number, existing))
+    {
+        return CGpioInterlock::legacyConfigAllowed(existing, candidate.pin_name,
+                                                   m_reserved_pins, why);
+    }
+    if (m_reserved_pins.count(candidate.pin_name) > 0)
+    {
+        why = "name '" + candidate.pin_name + "' is reserved for payload.release";
+        return false;
+    }
+    return true;
 }
 
 
@@ -481,6 +515,11 @@ Json_de de::gpio::CGPIOMain::invokeRelease (const Json_de& params, std::string& 
 Json_de de::gpio::CGPIOMain::invokeReleaseBay (const PAYLOAD_RELEASE_CONFIG& bay,
                                                std::string& err)
 {
+    // D6: the module-side envelope - a release runs only while the
+    // unit is armed and flying, and only on an invoke (the legacy
+    // panel and pin events never reach this path)
+    if (!m_interlock.releaseAllowed(err)) return Json_de::object();
+
     // per-pin busy: two bays may pulse at once, one pin never twice
     if (!pinBusyAcquire(bay.pin_number))
     {
@@ -624,6 +663,10 @@ Json_de de::gpio::CGPIOMain::invokePin (const PIN_SURFACE& surface,
 void de::gpio::CGPIOMain::onEventCommand (const Json_de& cmd)
 {
     if (!cmd.contains("d") || !cmd["d"].is_string()) return;
+
+    // D6: DRONE_* names feed the release interlock; every other name
+    // goes on to the pin-command parse
+    if (m_interlock.onVehicleEvent(cmd["d"].get<std::string>())) return;
 
     std::string key, verb;
     if (!gpioParseEventName(cmd["d"].get<std::string>(), key, verb)) return;

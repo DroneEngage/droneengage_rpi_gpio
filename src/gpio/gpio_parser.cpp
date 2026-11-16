@@ -95,6 +95,17 @@ void CGPIOParser::parseCommand(Json_de &andruav_message, const char *full_messag
                         {
                             gpio.pin_name = gpioNormalizePinName(cmd["n"].get<std::string>());
                         }
+
+                        // D6: a reserved release pin refuses the legacy
+                        // re-configure (the reservation is by name)
+                        std::string config_why;
+                        if (!de::gpio::CGPIOMain::getInstance().legacyConfigAllowed(gpio, config_why))
+                        {
+                            std::cout << _INFO_CONSOLE_TEXT << "GPIO_ACTION PORT_CONFIG refused: "
+                                      << config_why << _NORMAL_CONSOLE_TEXT_ << std::endl;
+                            break;
+                        }
+
                         m_gpio_driver.configurePort (gpio);
 
                         // Send updated GPIO Status

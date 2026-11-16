@@ -18,6 +18,7 @@ using Json_de = nlohmann::json;
 #include <thread>
 #include "gpio_caps.hpp"
 #include "gpio_idem.hpp"
+#include "gpio_interlock.hpp"
 
 
 
@@ -69,8 +70,14 @@ namespace gpio
             // GE-03: gpio.<pin>.<verb> Sync_EventFire command consumer
             void onEventCommand (const Json_de& cmd);
 
-            // legacy GPIO_ACTION PORT_WRITE serialized under m_write_lock
-            void writeLegacy (uint pin_number, uint value, bool pwm, uint pwm_width);
+            // legacy GPIO_ACTION PORT_WRITE serialized under m_write_lock;
+            // false = refused (a reserved release pin is never driven
+            // by the legacy panel - D6)
+            bool writeLegacy (uint pin_number, uint value, bool pwm, uint pwm_width);
+
+            // D6: legacy GPIO_ACTION PORT_CONFIG gate - a reserved pin
+            // refuses a re-configure and a reserved name is refused too
+            bool legacyConfigAllowed (const GPIO& candidate, std::string& why) const;
 
         public:
 
@@ -191,6 +198,9 @@ namespace gpio
             // D16: persisted actuation results - replayed on a resend
             // after a module restart so the pin never actuates twice
             CGpioActuationCache m_actuation_cache;
+            // D6: armed/flying from DRONE_* Sync_EventFire names; the
+            // payload.release invoke checks it before the pulse
+            CGpioInterlock m_interlock;
 
         
     };

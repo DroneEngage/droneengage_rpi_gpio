@@ -1,3 +1,4 @@
 test_gpio_caps
 test_gpio_events
 test_gpio_idem
+test_gpio_interlock
