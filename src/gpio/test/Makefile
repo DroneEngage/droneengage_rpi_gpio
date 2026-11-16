@@ -7,7 +7,7 @@ INCLUDES = -I.. -I../../de_common
 
 CAP_SOURCES = ../../de_common/de_databus/cap_schema.cpp
 
-TESTS = test_gpio_caps test_gpio_events
+TESTS = test_gpio_caps test_gpio_events test_gpio_idem
 
 .PHONY: all clean run test
 
@@ -17,6 +17,9 @@ test_gpio_caps: test_gpio_caps.cpp ../gpio_caps.hpp $(CAP_SOURCES)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -o $@ $< $(CAP_SOURCES) -lpthread
 
 test_gpio_events: test_gpio_events.cpp ../gpio_events.hpp ../gpio_caps.hpp $(CAP_SOURCES)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -o $@ $< $(CAP_SOURCES) -lpthread
+
+test_gpio_idem: test_gpio_idem.cpp ../gpio_idem.hpp $(CAP_SOURCES)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -o $@ $< $(CAP_SOURCES) -lpthread
 
 run: all

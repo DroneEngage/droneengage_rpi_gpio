@@ -17,6 +17,7 @@ using Json_de = nlohmann::json;
 #include <set>
 #include <thread>
 #include "gpio_caps.hpp"
+#include "gpio_idem.hpp"
 
 
 
@@ -113,6 +114,9 @@ namespace gpio
             Json_de invokeRelease (const Json_de& params, std::string& err);
             Json_de invokeReleaseBay (const PAYLOAD_RELEASE_CONFIG& bay, std::string& err);
             Json_de invokePin (const PIN_SURFACE& surface, const Json_de& params, std::string& err);
+            Json_de actuationInvoke (const std::string& id,
+                                     const std::function<Json_de()>& run,
+                                     std::string& err);
             void publishPinStateChanges ();
             void pollInputs ();
 
@@ -184,6 +188,9 @@ namespace gpio
             // last published gpio state (only changed keys go out)
             std::mutex m_state_lock;
             Json_de m_last_state = Json_de::object();
+            // D16: persisted actuation results - replayed on a resend
+            // after a module restart so the pin never actuates twice
+            CGpioActuationCache m_actuation_cache;
 
         
     };

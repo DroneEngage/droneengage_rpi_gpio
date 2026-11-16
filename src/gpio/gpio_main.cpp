@@ -7,6 +7,7 @@
 #include "gpio_main.hpp"
 #include "gpio_facade.hpp"
 #include "gpio_driver.hpp"
+#include "gpio_idem.hpp"
 
 
 void de::gpio::CGPIOMain::loopScheduler()
@@ -169,6 +170,15 @@ void de::gpio::CGPIOMain::setupCapabilities (const std::string& ver)
         return;
     }
 
+    // D16: persisted actuation cache - a resent invoke after a module
+    // restart replays its stored result instead of actuating the pin a
+    // second time (the de_common 64-id cache is memory-only)
+    {
+        const std::string cache_dir = getUnixSocketBaseDir();
+        if (!cache_dir.empty())
+            m_actuation_cache.load(cache_dir + "/de_gpio_invoke_cache.json");
+    }
+
     facade.onInvoke([this](const std::string& id, const std::string& ns,
                            const std::string& act, const Json_de& params,
                            std::string& err) -> Json_de
@@ -258,23 +268,45 @@ const de::gpio::PIN_SURFACE* de::gpio::CGPIOMain::findSurfaceByKey (const std::s
 }
 
 
+/**
+ * @brief D16: replay-safe actuation. A resend after a module restart
+ * finds the persisted result and returns it instead of actuating the
+ * pin a second time; only a successful run is recorded, so a failed
+ * actuation still retries on a resend.
+ */
+Json_de de::gpio::CGPIOMain::actuationInvoke (const std::string& id,
+                                               const std::function<Json_de()>& run,
+                                               std::string& err)
+{
+    const std::optional<Json_de> hit = m_actuation_cache.find(id);
+    if (hit.has_value()) return *hit;
+
+    Json_de result = run();
+    if (err.empty()) m_actuation_cache.record(id, result);
+    return result;
+}
+
+
 Json_de de::gpio::CGPIOMain::onCapabilityInvoke (const std::string& id, const std::string& ns,
                                                  const std::string& act, const Json_de& params,
                                                  std::string& err)
 {
-    (void) id;
-
-    if (ns == GPIO_CAP_NS && act == GPIO_CAP_ACTION_WRITE) return invokeWrite(params, err);
+    if (ns == GPIO_CAP_NS && act == GPIO_CAP_ACTION_WRITE)
+        return actuationInvoke(id, [this, &params, &err]()
+                                { return invokeWrite(params, err); }, err);
     if (ns == GPIO_CAP_NS && act == GPIO_CAP_ACTION_READ)  return invokeRead(params, err);
     if (ns == PAYLOAD_CAP_NS && act == PAYLOAD_CAP_ACTION_RELEASE && !m_payload_bays.empty())
     {
-        return invokeRelease(params, err);
+        return actuationInvoke(id, [this, &params, &err]()
+                                { return invokeRelease(params, err); }, err);
     }
     if (ns == PAYLOAD_CAP_NS && !m_payload_bays.empty())
     {
         for (const PAYLOAD_RELEASE_CONFIG& bay : m_payload_bays)
         {
-            if (act == bay.key) return invokeReleaseBay(bay, err);
+            if (act == bay.key)
+                return actuationInvoke(id, [this, &bay, &err]()
+                                        { return invokeReleaseBay(bay, err); }, err);
         }
     }
     if (ns == GPIO_CAP_NS)
@@ -283,7 +315,8 @@ Json_de de::gpio::CGPIOMain::onCapabilityInvoke (const std::string& id, const st
         if (surface != nullptr
             && (surface->kind == PIN_SURFACE::DIGITAL_OUT || surface->kind == PIN_SURFACE::PWM_OUT))
         {
-            return invokePin(*surface, params, err);
+            return actuationInvoke(id, [this, surface, &params, &err]()
+                                    { return invokePin(*surface, params, err); }, err);
         }
         if (m_reserved_pin_keys.count(act))
         {
