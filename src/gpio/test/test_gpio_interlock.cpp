@@ -88,6 +88,65 @@ int main ()
               "a normal pin re-configures");
     }
 
+    // DE-0188: a DRONE_* name moves the gate only from a module on the
+    // intermodule bus (ty "uv" + GU sender key - de_mavlink's shape);
+    // an operator or GCS-routed fire is refused before the name is read
+    {
+        CGpioInterlock gated;
+
+        // operator fire: fresh CMD_COMM_INDIVIDUAL envelope, no module key
+        const Json_de operator_armed = {
+            {INTERMODULE_ROUTING_TYPE, CMD_COMM_INDIVIDUAL},
+            {ANDRUAV_PROTOCOL_MESSAGE_CMD, {{"d", DRONE_ARMED}}}
+        };
+        CHECK(!gated.onVehicleEventFire(operator_armed),
+              "operator-fired DRONE_ARMED is not consumed");
+        CHECK(!gated.releaseAllowed(why), "gate stays closed after an operator fire");
+
+        // intermodule route but no sender key: refused too
+        const Json_de keyless_flying = {
+            {INTERMODULE_ROUTING_TYPE, CMD_TYPE_INTERMODULE},
+            {ANDRUAV_PROTOCOL_MESSAGE_CMD, {{"d", DRONE_FLYING}}}
+        };
+        CHECK(!gated.onVehicleEventFire(keyless_flying),
+              "a module-bus fire with no sender key is not consumed");
+        CHECK(!gated.releaseAllowed(why), "gate stays closed without a sender key");
+
+        // the same names from a module-bus sender open the gate
+        const Json_de mavlink_armed = {
+            {INTERMODULE_ROUTING_TYPE, CMD_TYPE_INTERMODULE},
+            {INTERMODULE_MODULE_KEY, "de-mavlink-module-key"},
+            {ANDRUAV_PROTOCOL_MESSAGE_CMD, {{"d", DRONE_ARMED}}}
+        };
+        const Json_de mavlink_flying = {
+            {INTERMODULE_ROUTING_TYPE, CMD_TYPE_INTERMODULE},
+            {INTERMODULE_MODULE_KEY, "de-mavlink-module-key"},
+            {ANDRUAV_PROTOCOL_MESSAGE_CMD, {{"d", DRONE_FLYING}}}
+        };
+        CHECK(gated.onVehicleEventFire(mavlink_armed), "module-bus DRONE_ARMED is consumed");
+        CHECK(gated.onVehicleEventFire(mavlink_flying), "module-bus DRONE_FLYING is consumed");
+        CHECK(gated.releaseAllowed(why), "gate opens on module-bus ARMED + FLYING");
+
+        // a foreign DRONE_LANDED does not drop the open gate
+        const Json_de operator_landed = {
+            {INTERMODULE_ROUTING_TYPE, CMD_COMM_INDIVIDUAL},
+            {ANDRUAV_PROTOCOL_MESSAGE_CMD, {{"d", DRONE_LANDED}}}
+        };
+        CHECK(!gated.onVehicleEventFire(operator_landed),
+              "operator-fired DRONE_LANDED is not consumed");
+        CHECK(gated.releaseAllowed(why), "gate unchanged by a foreign DRONE_LANDED");
+
+        // a non-vehicle name on the module bus still falls through
+        const Json_de module_pin_event = {
+            {INTERMODULE_ROUTING_TYPE, CMD_TYPE_INTERMODULE},
+            {INTERMODULE_MODULE_KEY, "de-mavlink-module-key"},
+            {ANDRUAV_PROTOCOL_MESSAGE_CMD, {{"d", "gpio.led.on"}}}
+        };
+        CHECK(!gated.onVehicleEventFire(module_pin_event),
+              "pin events on the module bus fall through");
+        CHECK(gated.releaseAllowed(why), "pin event does not drop the gate");
+    }
+
     if (failures == 0) std::cout << "all tests passed" << std::endl;
     return failures;
 }

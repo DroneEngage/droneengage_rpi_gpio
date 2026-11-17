@@ -226,7 +226,9 @@ void CGPIOParser::parseCommand(Json_de &andruav_message, const char *full_messag
             {
                 // gpio.<pin>.<verb> commands (mission emits, module events,
                 // operator fires). Never blocks the receive thread.
-                de::gpio::CGPIOMain::getInstance().onEventCommand(cmd);
+                // The whole envelope goes down: DE-0188 checks the
+                // sender before DRONE_* names may move the release gate.
+                de::gpio::CGPIOMain::getInstance().onEventCommand(andruav_message);
             }
             break;
 

@@ -655,18 +655,24 @@ Json_de de::gpio::CGPIOMain::invokePin (const PIN_SURFACE& surface,
 
 
 /**
- * @brief consume a Sync_EventFire {d:"gpio.<pin>.<verb>", ed?, n?}. Runs on
- * the receive thread and never blocks: pulses go to a worker thread.
- * Anything that does not parse as a command for one of our surfaces is
- * ignored silently; each distinct (key, verb, reason) is logged once.
+ * @brief consume a Sync_EventFire envelope whose {d:"gpio.<pin>.<verb>",
+ * ed?, n?} is a pin command. Runs on the receive thread and never
+ * blocks: pulses go to a worker thread. Anything that does not parse
+ * as a command for one of our surfaces is ignored silently; each
+ * distinct (key, verb, reason) is logged once.
  */
-void de::gpio::CGPIOMain::onEventCommand (const Json_de& cmd)
+void de::gpio::CGPIOMain::onEventCommand (const Json_de& andruav_message)
 {
-    if (!cmd.contains("d") || !cmd["d"].is_string()) return;
+    // D6/DE-0188: DRONE_* names feed the release interlock only when a
+    // local module sent them on the intermodule bus (de_mavlink); every
+    // other name goes on to the pin-command parse
+    if (m_interlock.onVehicleEventFire(andruav_message)) return;
 
-    // D6: DRONE_* names feed the release interlock; every other name
-    // goes on to the pin-command parse
-    if (m_interlock.onVehicleEvent(cmd["d"].get<std::string>())) return;
+    if (!andruav_message.contains(ANDRUAV_PROTOCOL_MESSAGE_CMD)
+        || !andruav_message[ANDRUAV_PROTOCOL_MESSAGE_CMD].is_object()) return;
+    const Json_de& cmd = andruav_message[ANDRUAV_PROTOCOL_MESSAGE_CMD];
+
+    if (!cmd.contains("d") || !cmd["d"].is_string()) return;
 
     std::string key, verb;
     if (!gpioParseEventName(cmd["d"].get<std::string>(), key, verb)) return;

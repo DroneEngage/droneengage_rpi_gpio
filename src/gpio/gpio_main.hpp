@@ -68,7 +68,7 @@ namespace gpio
             void loopScheduler();
 
             // GE-03: gpio.<pin>.<verb> Sync_EventFire command consumer
-            void onEventCommand (const Json_de& cmd);
+            void onEventCommand (const Json_de& andruav_message);
 
             // legacy GPIO_ACTION PORT_WRITE serialized under m_write_lock;
             // false = refused (a reserved release pin is never driven
