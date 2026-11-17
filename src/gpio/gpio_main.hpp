@@ -87,6 +87,17 @@ namespace gpio
                                         const std::string& act, const Json_de& params,
                                         std::string& err);
 
+#ifdef TEST_MODE_NO_WIRINGPI_LINK
+        public:
+            // test seam (DE-0204/DE-0182): reload the persisted actuation
+            // cache the way setupCapabilities does at boot - a second call
+            // on a fresh CGpioActuationCache state models a module restart
+            void testReloadActuationCache (const std::string& path)
+            {
+                m_actuation_cache.load(path);
+            }
+#endif
+
         public:
             
 
