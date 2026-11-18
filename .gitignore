@@ -9,3 +9,6 @@ de_rpi_gpio*.local
 !compile.sh
 checks.json
 /.cache/
+
+# standalone test build outputs
+src/gpio/test/test_gpio_invoke
