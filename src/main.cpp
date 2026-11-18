@@ -16,6 +16,7 @@
 #include "./de_common/de_databus/udpClient.hpp"
 #include "./de_common/de_databus/de_module.hpp"
 #include "./de_common/de_databus/de_facade_base.hpp"
+#include "./de_common/helpers/de_sim_gate.hpp"
 #include "./gpio/gpio_driver.hpp"
 #include "./gpio/gpio_main.hpp"
 
@@ -307,6 +308,8 @@ void uninit ()
 
 
 
+
+DE_EXPECT_SIM(false);
 
 int main (int argc, char *argv[])
 {
