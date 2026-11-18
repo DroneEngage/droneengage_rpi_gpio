@@ -1,0 +1,3 @@
+src/gpio/gpio_driver.cpp:40
+src/gpio/test/test_gpio_caps.cpp:238
+src/gpio/test/test_gpio_caps.cpp:240
