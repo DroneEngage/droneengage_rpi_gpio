@@ -108,6 +108,20 @@ void de::gpio::CGPIOMain::setupCapabilities (const std::string& ver)
     const std::vector<GPIO> pins = m_gpio_driver.getGPIOStatus();
     const Json_de& jsonConfig = de::CConfigFile::getInstance().GetConfigJSON();
 
+    // DE-0188: only de_mavlink may move the release gate; its module key
+    // comes from the top-level "fcb_module_key" config field. Unset = no
+    // sender is trusted and the gate stays closed.
+    {
+        const std::string fcb_key = jsonConfig.value("fcb_module_key", std::string());
+        m_interlock.setTrustedSenderKey(fcb_key);
+        if (fcb_key.empty())
+        {
+            std::cout << _ERROR_CONSOLE_BOLD_TEXT_
+                      << "fcb_module_key not set: vehicle events are ignored, payload.release stays refused"
+                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        }
+    }
+
     // the release pins are parsed first: every configured payload bay
     // reserves its pin from every gpio surface, action and invoke below
     std::string err;
@@ -664,7 +678,7 @@ Json_de de::gpio::CGPIOMain::invokePin (const PIN_SURFACE& surface,
 void de::gpio::CGPIOMain::onEventCommand (const Json_de& andruav_message)
 {
     // D6/DE-0188: DRONE_* names feed the release interlock only when a
-    // local module sent them on the intermodule bus (de_mavlink); every
+    // de_mavlink (the configured fcb_module_key) sent them on the intermodule bus; every
     // other name goes on to the pin-command parse
     if (m_interlock.onVehicleEventFire(andruav_message)) return;
 

@@ -93,6 +93,7 @@ int main ()
     // an operator or GCS-routed fire is refused before the name is read
     {
         CGpioInterlock gated;
+        gated.setTrustedSenderKey("de-mavlink-module-key");
 
         // operator fire: fresh CMD_COMM_INDIVIDUAL envelope, no module key
         const Json_de operator_armed = {
@@ -112,7 +113,35 @@ int main ()
               "a module-bus fire with no sender key is not consumed");
         CHECK(!gated.releaseAllowed(why), "gate stays closed without a sender key");
 
-        // the same names from a module-bus sender open the gate
+        // another module on the bus (a key that is not de_mavlink's)
+        {
+            const Json_de other_armed = {
+                {INTERMODULE_ROUTING_TYPE, CMD_TYPE_INTERMODULE},
+                {INTERMODULE_MODULE_KEY, "some-other-module-key"},
+                {ANDRUAV_PROTOCOL_MESSAGE_CMD, {{"d", DRONE_ARMED}}}
+            };
+            const Json_de other_flying = {
+                {INTERMODULE_ROUTING_TYPE, CMD_TYPE_INTERMODULE},
+                {INTERMODULE_MODULE_KEY, "some-other-module-key"},
+                {ANDRUAV_PROTOCOL_MESSAGE_CMD, {{"d", DRONE_FLYING}}}
+            };
+            CHECK(!gated.onVehicleEventFire(other_armed), "DRONE_ARMED from another module is not consumed");
+            CHECK(!gated.onVehicleEventFire(other_flying), "DRONE_FLYING from another module is not consumed");
+            CHECK(!gated.releaseAllowed(why), "gate stays closed after other-module fires");
+        }
+
+        // no trusted key configured: even a keyed module-bus fire is refused
+        {
+            CGpioInterlock unset;
+            const Json_de armed = {
+                {INTERMODULE_ROUTING_TYPE, CMD_TYPE_INTERMODULE},
+                {INTERMODULE_MODULE_KEY, "de-mavlink-module-key"},
+                {ANDRUAV_PROTOCOL_MESSAGE_CMD, {{"d", DRONE_ARMED}}}
+            };
+            CHECK(!unset.onVehicleEventFire(armed), "unset fcb_module_key trusts no sender");
+        }
+
+        // the same names from de_mavlink open the gate
         const Json_de mavlink_armed = {
             {INTERMODULE_ROUTING_TYPE, CMD_TYPE_INTERMODULE},
             {INTERMODULE_MODULE_KEY, "de-mavlink-module-key"},
