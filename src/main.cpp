@@ -261,6 +261,10 @@ void init (int argc, char *argv[])
     cConfigFile.initConfigFile (configName.c_str());
     cLocalConfigFile.InitConfigFile (localConfigName.c_str());
 
+    // GL-0209: refuse a sim config on the production build and a
+    // non-sim config on de_rpi_gpio_sim, before any hardware is touched
+    de::sim::verifyStartup(cConfigFile.GetConfigJSON());
+
     
     ModuleKey = cLocalConfigFile.getStringField("module_key");
     if (ModuleKey=="")
@@ -309,9 +313,7 @@ void uninit ()
 
 
 
-DE_EXPECT_SIM(false);
-
-int main (int argc, char *argv[])
+int moduleMain (int argc, char *argv[])
 {
     #ifdef DDEBUG
         std::cout << _INFO_CONSOLE_BOLD_TEXT << " ========================== D-DEBUG ENABLED =========================="   << _NORMAL_CONSOLE_TEXT_ << std::endl;
@@ -326,3 +328,15 @@ int main (int argc, char *argv[])
 
     uninit();
 }
+
+
+// GL-0209: the production entry point compiles only without
+// DE_SIM_BUILD; main_sim.cpp holds main() for de_rpi_gpio_sim and both
+// builds share moduleMain().
+#if !DE_SIM_BUILD
+DE_EXPECT_SIM(false);
+int main (int argc, char *argv[])
+{
+    return moduleMain(argc, argv);
+}
+#endif
