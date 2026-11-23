@@ -7,7 +7,7 @@ C++17, WiringPi.
 ## Quickstart
 
     ./build.sh                 # DEBUG -> bin/de_rpi_gpio
-    ./build_ddebug.sh          # DEBUG + TEST_MODE_NO_WIRINGPI_LINK (non-Pi hosts)
+    ./build_ddebug.sh          # DEBUG + DDEBUG + DE_SIM_BUILD (non-Pi hosts)
 
 ## Index — `.agents/wiki/`
 

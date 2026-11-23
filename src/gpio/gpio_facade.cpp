@@ -2,11 +2,6 @@
 #include "../de_common/helpers/colors.hpp"
 #include "../de_common/helpers/helpers.hpp"
 #include "../defines.hpp"
-#ifdef TEST_MODE_NO_WIRINGPI_LINK
-
-#else
-#include <wiringPi.h>
-#endif
 
 #include "../de_common/helpers/helpers.hpp"
 #include "gpio_facade.hpp"

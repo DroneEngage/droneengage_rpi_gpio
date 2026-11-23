@@ -8,9 +8,11 @@ INCLUDES = -I.. -I../../de_common
 CAP_SOURCES = ../../de_common/de_databus/cap_schema.cpp
 
 # DE-0204/DE-0182: test_gpio_invoke drives the real CGPIOMain, so it links
-# the production objects the pure helper tests do not need
+# the production objects the pure helper tests do not need. GL-0211: the
+# driver selects its hardware backend through the driver factory; under
+# TEST_MODE_NO_WIRINGPI_LINK that is the "sim" backend in gpio_sim.cpp.
 INVOKE_SOURCES = ../gpio_main.cpp ../gpio_driver.cpp ../gpio_facade.cpp \
-	../gpio_parser.cpp \
+	../gpio_parser.cpp ../gpio_sim.cpp \
 	../../de_common/de_databus/cap_schema.cpp \
 	../../de_common/de_databus/configFile.cpp \
 	../../de_common/de_databus/localConfigFile.cpp \

@@ -33,7 +33,7 @@ set(VERSION_FILE "${CMAKE_SOURCE_DIR}/.version")
 # Manually set major, minor, and bugfix versions (you can change these)
 set(MAJOR_VERSION 1)
 set(MINOR_VERSION 6)
-set(BUGFIX_VERSION 17)
+set(BUGFIX_VERSION 18)
 
 
 # de_common sync check: the vendored submodule must contain the commit
@@ -132,7 +132,6 @@ ENDIF()
 
 # Define an option for user control over DETAILED_DEBUG
 option(DDEBUG "Detailed Debug" OFF) # Default is OFF
-option(TEST_MODE_NO_WIRINGPI_LINK "Simulation mode" OFF) # Default is OFF
 # GL-0209: also build de_rpi_gpio_sim, the sim-mode gpio module
 option(DE_SIM_BUILD "Also build de_rpi_gpio_sim, the sim-mode gpio module" OFF)
 
@@ -189,53 +188,62 @@ file(GLOB folder_common2 "./src/de_common/de_databus/*.cpp")
 file(GLOB folder_de_sim "./src/de_common/de_sim/*.cpp")
 file(GLOB folder_gpio "./src/gpio/*.cpp")
 
+# GL-0211: the GPIO hardware backend is per-target - the production
+# target gets gpio_hw_wiringpi.cpp, the sim target gpio_sim.cpp; neither
+# sits in the shared list. Same suffix-filter trick as main_sim.cpp:
+# the glob path may not match list(REMOVE_ITEM) literally.
+list(FILTER folder_gpio EXCLUDE REGEX "gpio_hw_wiringpi\\.cpp$")
+list(FILTER folder_gpio EXCLUDE REGEX "gpio_sim\\.cpp$")
+
 
 
 set(files ${folder_src} ${folder_common} ${folder_common1} ${folder_common2} ${folder_gpio} ${folder_helpers})
 
 include_directories(${PROJECT_SOURCE_DIR}/3rdparty)
 
-add_executable( OUTPUT_BINARY ${files})
-
-# Conditionally link against wiringPi or set a flag for simulation mode
+# GL-0211: the production target always needs wiringPi - a host without
+# it no longer gets a fake de_rpi_gpio. DE_SIM_BUILD=ON on such a host
+# builds the sim target only.
 find_library(WIRINGPI_LIBRARY wiringPi)
 if(WIRINGPI_LIBRARY)
  message(STATUS "${Green}Found wiringPi library: ${WIRINGPI_LIBRARY}${ColourReset}")
+
+ add_executable( OUTPUT_BINARY ${files} "${CMAKE_CURRENT_SOURCE_DIR}/src/gpio/gpio_hw_wiringpi.cpp")
  target_link_libraries(OUTPUT_BINARY wiringPi)
+
+ # Conditionally define DDEBUG based on the DDEBUG option
+ target_compile_definitions(OUTPUT_BINARY PRIVATE
+   $<$<BOOL:${DDEBUG}>:DDEBUG>
+ )
+ set_target_properties( OUTPUT_BINARY
+         PROPERTIES
+           OUTPUT_NAME "de_rpi_gpio"
+         )
+
+ target_link_libraries(OUTPUT_BINARY Threads::Threads)
+
+ target_compile_options(OUTPUT_BINARY
+   PRIVATE
+     -Wall
+     -Wno-return-type-c-linkage
+ )
+elseif(NOT DE_SIM_BUILD)
+ message(FATAL_ERROR "${Red}wiringPi library not found: de_rpi_gpio needs wiringPi for a production build. Re-run with -DDE_SIM_BUILD=ON to build de_rpi_gpio_sim only.${ColourReset}")
 else()
- message(STATUS "${Red}WiringPi not found. Building in SIMULATION MODE.${ColourReset}")
- set(TEST_MODE_NO_WIRINGPI_LINK ON CACHE BOOL "Automatically set by CMake." FORCE)
- target_compile_definitions(OUTPUT_BINARY PRIVATE TEST_MODE_NO_WIRINGPI_LINK)
+ message(STATUS "${Yellow}wiringPi not found - DE_SIM_BUILD=ON, building de_rpi_gpio_sim only.${ColourReset}")
 endif()
 
-
-# Conditionally define DDEBUG based on the DDEBUG option
-target_compile_definitions(OUTPUT_BINARY PRIVATE
-  $<$<BOOL:${DDEBUG}>:DDEBUG>
-)
-set_target_properties( OUTPUT_BINARY
-        PROPERTIES
-          OUTPUT_NAME "de_rpi_gpio"
-        )
-
-
-target_link_libraries(OUTPUT_BINARY Threads::Threads)
-
-target_compile_options(OUTPUT_BINARY
-  PRIVATE
-    -Wall
-    -Wno-return-type-c-linkage
-)
 
 configure_file(de_rpi_gpio.config.module.json ${OUTPUT_DIRECTORY}/de_rpi_gpio.config.module.json COPYONLY)
 
 # GL-0209: de_rpi_gpio_sim is the sim build of the same module — the
-# shared source list plus main_sim.cpp and the de_common sim layer,
-# with DE_SIM_BUILD=1 scoped to this target only. It never links
-# wiringPi and always builds the GPIO layer as TEST_MODE_NO_WIRINGPI_LINK.
+# shared source list plus gpio_sim.cpp, main_sim.cpp and the de_common
+# sim layer, with DE_SIM_BUILD=1 scoped to this target only. It never
+# links wiringPi and builds the GPIO layer as TEST_MODE_NO_WIRINGPI_LINK
+# so the pin-mode constants come from gpio_driver.hpp.
 if(DE_SIM_BUILD)
 
-add_executable( OUTPUT_BINARY_SIM ${files} ${folder_de_sim} "${CMAKE_CURRENT_SOURCE_DIR}/src/main_sim.cpp")
+add_executable( OUTPUT_BINARY_SIM ${files} ${folder_de_sim} "${CMAKE_CURRENT_SOURCE_DIR}/src/gpio/gpio_sim.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/main_sim.cpp")
 
 set_target_properties( OUTPUT_BINARY_SIM
         PROPERTIES
@@ -244,21 +252,13 @@ set_target_properties( OUTPUT_BINARY_SIM
 
 target_link_libraries(OUTPUT_BINARY_SIM  Threads::Threads)
 
-# the acceptance check counts wiringPi symbols in the sim binary; the
-# TEST_MODE stub in gpio_driver.cpp compiles to a local name here so the
-# count stays 0 - call sites in that file need no change
-target_compile_definitions(OUTPUT_BINARY_SIM PRIVATE DE_SIM_BUILD=1 TEST_MODE_NO_WIRINGPI_LINK wiringPiSetupGpio=deSimGpioSetup)
+target_compile_definitions(OUTPUT_BINARY_SIM PRIVATE DE_SIM_BUILD=1 TEST_MODE_NO_WIRINGPI_LINK)
 
 endif()
 
-# Highlight if DDEBUG or TEST_MODE_NO_HAILO_LINK are enabled
+# Highlight if DDEBUG is enabled
 if (DDEBUG)
   message(STATUS "${Red}Option DDEBUG is ENABLED.${ColourReset}")
-endif()
-
-
-if (TEST_MODE_NO_WIRINGPI_LINK)
-  message(STATUS "${Red}TEST_MODE_NO_WIRINGPI_LINK - SIMULATION MODE is ENABLED.${ColourReset}")
 endif()
 
 message ("${Yellow}=========================================================================${ColourReset}")

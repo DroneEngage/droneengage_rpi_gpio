@@ -12,6 +12,8 @@
 using Json_de = nlohmann::json;
 #define MAX_PWM 1024 // The user's desired input scale and preferred PWM range
 
+#include "gpio_hw.hpp"
+
 
 namespace de
 {
@@ -175,8 +177,16 @@ class CGPIODriver
             void seedGPIOByNumber (uint pin_number, uint pin_value, uint pin_pwm_width);
 
             void setChangeObserver (std::function<void(const PIN_CHANGE&)> observer);
-            
-            
+
+            /// GL-0211: name of the driver init() creates through
+            /// CGpioHwFactory - the entry point sets it ("wiringpi",
+            /// "sim"); unset picks the only registered driver (tests)
+            inline void setHwDriverName (const std::string& name)
+            {
+                m_hw_driver_name = name;
+            }
+
+
         private:
 
             void removeGPIOByNumber (uint pin_number);
@@ -196,6 +206,12 @@ class CGPIODriver
             std::function<void(const PIN_CHANGE&)> m_change_observer;
             // configurePort/init never notify the observer
             bool m_configuring = false;
+
+            // GL-0211: the hardware backend behind the pin calls -
+            // selected in init() through CGpioHwFactory under the name
+            // the entry point gave setHwDriverName()
+            CGpioHw* m_hw = nullptr;
+            std::string m_hw_driver_name;
 
             // Base clock frequency for Raspberry Pi PWM (adjust if different)
             const uint32_t baseClock = 19200000;

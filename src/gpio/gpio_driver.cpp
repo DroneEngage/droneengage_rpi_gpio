@@ -1,13 +1,4 @@
 #include <iostream>
-#ifdef TEST_MODE_NO_WIRINGPI_LINK
-#include <chrono>
-#include <fstream>
-#include <map>
-#include <sys/stat.h>
-void wiringPiSetupGpio(){}
-#else
-#include <wiringPi.h>
-#endif
 #include "../de_common/helpers/colors.hpp"
 #include "../de_common/de_databus/configFile.hpp"
 
@@ -17,75 +8,6 @@ void wiringPiSetupGpio(){}
 
 
 using namespace de::gpio;
-
-#ifdef TEST_MODE_NO_WIRINGPI_LINK
-/**
- * @brief GE-05 test-mode input seam: "gpio_inputs.json" in the working
- * directory ({"<pin number>": 0|1}) drives the simulated input levels.
- * Re-read when the file's inode, size or mtime changes - atomic
- * replacement swaps the inode even when the timestamps collide -
- * checked at most every 100 ms. A missing file reads 0 (the previous
- * behaviour).
- */
-static int testModeReadInput (const uint pin_number)
-{
-    static std::map<uint,int> injected_inputs;
-    static ino_t  inputs_ino = 0;
-    static off_t  inputs_size = -1;
-    static time_t inputs_mtime_sec = 0;
-    static long   inputs_mtime_nsec = 0;
-    static uint64_t inputs_checked_ms = 0;
-
-    const uint64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
-    if (now_ms - inputs_checked_ms >= 100)
-    {
-        inputs_checked_ms = now_ms;
-
-        struct stat file_stat;
-        if (stat("gpio_inputs.json", &file_stat) == 0)
-        {
-            if (file_stat.st_ino != inputs_ino
-                || file_stat.st_size != inputs_size
-                || file_stat.st_mtime != inputs_mtime_sec
-                || file_stat.st_mtim.tv_nsec != inputs_mtime_nsec)
-            {
-                inputs_ino        = file_stat.st_ino;
-                inputs_size       = file_stat.st_size;
-                inputs_mtime_sec  = file_stat.st_mtime;
-                inputs_mtime_nsec = file_stat.st_mtim.tv_nsec;
-
-                injected_inputs.clear();
-                std::ifstream file("gpio_inputs.json");
-                const Json_de inputs = Json_de::parse(file, nullptr, false);
-                if (inputs.is_object())
-                {
-                    for (auto it = inputs.begin(); it != inputs.end(); ++it)
-                    {
-                        if (!it.value().is_number_integer()) continue;
-                        try
-                        {
-                            injected_inputs[std::stoul(it.key())] = it.value().get<int>();
-                        }
-                        catch (const std::exception&) {}
-                    }
-                }
-            }
-        }
-        else
-        {
-            injected_inputs.clear();
-            inputs_ino = 0;
-            inputs_size = -1;
-            inputs_mtime_sec = 0;
-            inputs_mtime_nsec = 0;
-        }
-    }
-
-    const auto it = injected_inputs.find(pin_number);
-    return (it != injected_inputs.end()) ? it->second : 0;
-}
-#endif
 
 bool CGPIODriver::initGPIOFromConfigFile()
 {
@@ -223,15 +145,36 @@ bool CGPIODriver::init()
 
     m_gpio_array.clear();
 
-#ifndef TEST_MODE_NO_WIRINGPI_LINK
-    if (wiringPiSetupGpio () == -1)
+    // GL-0211: the GPIO hardware driver is selected through the GL-0207
+    // driver factory. The entry point names and registers what this
+    // binary carries - "wiringpi" in main.cpp, "sim" in main_sim.cpp.
+    // A unit-test binary has no entry point; gpio_sim.cpp registers
+    // "sim" itself there, and an unset name takes the only driver the
+    // binary carries.
+    std::string hw_driver_name = m_hw_driver_name;
+    if (hw_driver_name.empty())
     {
-        std::cerr << _ERROR_CONSOLE_TEXT_ << "Error: Unable to setup WiringPi GPIO." << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        const std::vector<std::string> registered = CGpioHwFactory::names();
+        if (registered.empty())
+        {
+            std::cerr << _ERROR_CONSOLE_TEXT_ << "Error: no GPIO hardware driver registered." << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            return false;
+        }
+        hw_driver_name = registered[0];
+    }
+
+    std::string error;
+    if (!CGpioHwFactory::create(hw_driver_name, m_hw, error))
+    {
+        std::cerr << _ERROR_CONSOLE_TEXT_ << "Error: " << error << _NORMAL_CONSOLE_TEXT_ << std::endl;
         return false;
     }
-#else
-    wiringPiSetupGpio ();
-#endif
+
+    if (!m_hw->setup())
+    {
+        std::cerr << _ERROR_CONSOLE_TEXT_ << "Error: Unable to setup GPIO driver '" << hw_driver_name << "'." << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        return false;
+    }
 
     return initGPIOFromConfigFile();
 }
@@ -248,18 +191,9 @@ void CGPIODriver::setPinMode (uint pin_number, uint pin_mode)
     #ifdef DEBUG
     std::cout << _INFO_CONSOLE_TEXT << ":setPinMode:pin_number" << _LOG_CONSOLE_BOLD_TEXT << pin_number << _INFO_CONSOLE_TEXT << ":pin_mode:" << _LOG_CONSOLE_BOLD_TEXT << pin_mode << _NORMAL_CONSOLE_TEXT_ << std::endl;
     #endif
-    
-    #ifndef TEST_MODE_NO_WIRINGPI_LINK
-    pinMode (pin_number, pin_mode);
-    if (pin_mode == OUTPUT)
-    {
-        pullUpDnControl(pin_number, PUD_DOWN);
-    }
-    else if (pin_mode == INPUT)
-    {
-        pullUpDnControl(pin_number, PUD_UP); // Enable pull-up resistor on button
-    }
-    #endif
+
+    if (m_hw == nullptr) return;
+    m_hw->pinMode (pin_number, pin_mode);
 }
 
 int CGPIODriver::readPin(uint pin_number)
@@ -269,17 +203,14 @@ int CGPIODriver::readPin(uint pin_number)
     const GPIO* gpio = _getGPIOByNumber (pin_number);
     
     if ((gpio == nullptr) || (gpio->pin_mode != INPUT))return -1;
-    if (gpio) 
+    if (m_hw == nullptr) return -1;
+    if (gpio)
     {
         #ifdef DEBUG
         std::cout << _INFO_CONSOLE_TEXT << ":readPin:" << _LOG_CONSOLE_BOLD_TEXT << pin_number << _NORMAL_CONSOLE_TEXT_ << std::endl;
         #endif
 
-        #ifndef TEST_MODE_NO_WIRINGPI_LINK
-        return digitalRead (pin_number);
-        #else
-        return testModeReadInput (pin_number);
-        #endif
+        return m_hw->digitalRead (pin_number);
     }
     return 0;
 }
@@ -302,9 +233,10 @@ void CGPIODriver::writePin(uint pin_number, uint pin_value, ENUM_GPIO_CAUSE caus
     #ifdef DEBUG
     std::cout << _INFO_CONSOLE_TEXT << ":writePin:" << _LOG_CONSOLE_BOLD_TEXT << pin_number << _INFO_CONSOLE_TEXT << ":pin_value:" << _LOG_CONSOLE_BOLD_TEXT << pin_value << _NORMAL_CONSOLE_TEXT_ << std::endl;
     #endif
-    #ifndef TEST_MODE_NO_WIRINGPI_LINK
-    digitalWrite (pin_number, pin_value);
-    #endif
+    if (m_hw != nullptr)
+    {
+        m_hw->digitalWrite (pin_number, pin_value);
+    }
 }
 
 
@@ -471,10 +403,11 @@ void CGPIODriver::writePWM(const uint pin_number, double freq, uint pin_pwm_widt
         // Note: Changed check to <= 0.0 as frequency can be fractional
         // Consider adding a practical lower bound check if needed
          if (freq == 0.0) {
-             #ifndef TEST_MODE_NO_WIRINGPI_LINK
              // Turn PWM off completely if frequency is zero
-             pwmWrite(pin_number, 0);
-             #endif
+             if (m_hw != nullptr)
+             {
+                 m_hw->pwmOff(pin_number);
+             }
              changeGPIOByNumber(pin_number, 0.0, 0, cause); // Update state
              std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "PWM turned OFF on Pin Number: " << _INFO_CONSOLE_BOLD_TEXT << pin_number << std::endl;
              return;
@@ -578,13 +511,11 @@ void CGPIODriver::writePWM(const uint pin_number, double freq, uint pin_pwm_widt
             << _NORMAL_CONSOLE_TEXT_ << std::endl;
     #endif
 
-    #ifndef TEST_MODE_NO_WIRINGPI_LINK
-    // --- Apply Settings using WiringPi ---
-    pwmSetMode(PWM_MODE_MS);      // Mark:Space mode is common
-    pwmSetClock(clock_divisor);   // Set the calculated clock divisor
-    pwmSetRange(pwm_range);       // Set the calculated range (resolution)
-    pwmWrite(pin_number, pwm_value); // Set the scaled duty cycle
-    #endif
+    // --- Apply Settings through the hardware driver ---
+    if (m_hw != nullptr)
+    {
+        m_hw->pwmSet(pin_number, clock_divisor, pwm_range, pwm_value);
+    }
 
     // Update internal state tracking
     changeGPIOByNumber (pin_number, freq, pin_pwm_width, cause); // Store original requested values or actuals? Decide based on class needs. Storing requested here.

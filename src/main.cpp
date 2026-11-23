@@ -18,6 +18,7 @@
 #include "./de_common/de_databus/de_facade_base.hpp"
 #include "./de_common/helpers/de_sim_gate.hpp"
 #include "./gpio/gpio_driver.hpp"
+#include "./gpio/gpio_hw.hpp"
 #include "./gpio/gpio_main.hpp"
 
 
@@ -230,7 +231,7 @@ void initDEModule(int argc, char *argv[])
 
 void initSerial()
 {
-    helpers::CUtil_Rpi::getInstance().get_cpu_serial(hardware_serial);
+    ::helpers::CUtil_Rpi::getInstance().get_cpu_serial(hardware_serial);
     hardware_serial.append(get_linux_machine_id());
 }
 
@@ -265,7 +266,15 @@ void init (int argc, char *argv[])
     // non-sim config on de_rpi_gpio_sim, before any hardware is touched
     de::sim::verifyStartup(cConfigFile.GetConfigJSON());
 
-    
+#if !DE_SIM_BUILD
+    // GL-0211: the hardware driver registers here; the sim-only "sim"
+    // driver registers in main_sim.cpp beside it (GL-0207 factory -
+    // one registry per binary).
+    de::gpio::CGpioHwFactory::add("wiringpi",
+        []() -> de::gpio::CGpioHw* { return &de::gpio::CGpioHwWiringPi::getInstance(); });
+    de::gpio::CGPIODriver::getInstance().setHwDriverName("wiringpi");
+#endif
+
     ModuleKey = cLocalConfigFile.getStringField("module_key");
     if (ModuleKey=="")
     {
