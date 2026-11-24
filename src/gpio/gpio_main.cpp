@@ -8,6 +8,9 @@
 #include "gpio_facade.hpp"
 #include "gpio_driver.hpp"
 #include "gpio_idem.hpp"
+#if DE_SIM_BUILD
+#include "gpio_sim.hpp"
+#endif
 
 
 void de::gpio::CGPIOMain::loopScheduler()
@@ -227,6 +230,12 @@ void de::gpio::CGPIOMain::setupCapabilities (const std::string& ver)
  */
 void de::gpio::CGPIOMain::onPinChange (const PIN_CHANGE& change)
 {
+#if DE_SIM_BUILD
+    // GL-0212: sim build only - a CAUSE_RELEASE write becomes a
+    // payload_drop truth row
+    de::gpio::CGPIOSim::getInstance().onPinChange(change);
+#endif
+
     // an explicit write during a pulse wins: bump the generation so the
     // pulse skips its restore (the pulse's own writes are CAUSE_PULSE)
     if (change.cause != CAUSE_PULSE)

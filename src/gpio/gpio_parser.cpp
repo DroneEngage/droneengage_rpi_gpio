@@ -4,6 +4,9 @@
 #include "gpio_parser.hpp"
 #include "gpio_facade.hpp"
 #include "gpio_main.hpp"
+#if DE_SIM_BUILD
+#include "gpio_sim.hpp"
+#endif
 
 using namespace de::gpio;
 
@@ -225,6 +228,16 @@ void CGPIOParser::parseCommand(Json_de &andruav_message, const char *full_messag
                 de::gpio::CGPIOMain::getInstance().onEventCommand(andruav_message);
             }
             break;
+
+#if DE_SIM_BUILD
+            case TYPE_AndruavModule_Location_Info:
+            {
+                // GL-0212: the unit position for the payload_drop truth
+                // row. Sim build only - the production target has no case.
+                de::gpio::CGPIOSim::getInstance().onLocation(cmd);
+            }
+            break;
+#endif
 
             default:
             {

@@ -21,6 +21,12 @@ using Json_de = nlohmann::json;
 
 #include "gpio_sim.hpp"
 
+#if DE_SIM_BUILD
+#include "../de_common/de_databus/configFile.hpp"
+#include "../de_common/de_sim/de_sim_context.hpp"
+#include "../de_common/de_sim/de_truth_writer.hpp"
+#endif
+
 using namespace de::gpio;
 
 namespace {
@@ -106,3 +112,71 @@ int CGPIOSim::digitalRead (uint pin_number)
 {
     return testModeReadInput (pin_number);
 }
+
+
+bool CGPIOSim::setup ()
+{
+#if DE_SIM_BUILD
+    // sim.truth_path is read from the module config once; the unit tests
+    // open the writer themselves through initTruth(path, unit)
+    initTruth();
+#endif
+    return true;
+}
+
+
+#if DE_SIM_BUILD
+
+bool CGPIOSim::initTruth ()
+{
+    de::sim::DeSimContext& ctx = de::sim::context();
+    if (!ctx.isSim()) ctx.load(de::CConfigFile::getInstance().GetConfigJSON());
+    if (ctx.truthPath().empty()) return false;
+    return initTruth(ctx.truthPath(), ctx.unit());
+}
+
+
+bool CGPIOSim::initTruth (const std::string& path, const std::string& unit)
+{
+    return de::sim::truthWriter().init(path, unit);
+}
+
+
+void CGPIOSim::onLocation (const Json_de& cmd)
+{
+    if (!cmd.is_object() || !cmd.contains("la") || !cmd.contains("ln")
+        || !cmd["la"].is_number() || !cmd["ln"].is_number()) return;
+
+    std::lock_guard<std::mutex> lock(m_sim_lock);
+    m_lat = cmd["la"].get<double>() * 1e-7;
+    m_lng = cmd["ln"].get<double>() * 1e-7;
+    m_alt_m = (cmd.contains("r") && cmd["r"].is_number()) ? cmd["r"].get<double>() * 1e-3 : 0.0;
+    m_has_pos = true;
+}
+
+
+void CGPIOSim::onPinChange (const PIN_CHANGE& change)
+{
+    if (change.cause != CAUSE_RELEASE || !change.changed) return;
+
+    double lat, lng, alt_m;
+    {
+        std::lock_guard<std::mutex> lock(m_sim_lock);
+        bool& in_release = m_in_release[change.pin];
+        in_release = !in_release;
+        // second changing write of the pulse = back to rest: no row
+        if (!in_release) return;
+        // no unit position yet: same as the stub, which writes no row
+        if (!m_has_pos) return;
+        lat = m_lat; lng = m_lng; alt_m = m_alt_m;
+    }
+
+    de::sim::truthWriter().writeDetection("payload", "payload", lat, lng, true,
+    {
+        {"cls",   "payload_drop"},
+        {"alt_m", alt_m},
+        {"pin",   change.pin}
+    });
+}
+
+#endif

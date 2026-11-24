@@ -26,7 +26,16 @@ INVOKE_SOURCES = ../gpio_main.cpp ../gpio_driver.cpp ../gpio_facade.cpp \
 	../../de_common/de_databus/unixDgramClient.cpp \
 	../../de_common/helpers/helpers.cpp
 
-TESTS = test_gpio_caps test_gpio_events test_gpio_idem test_gpio_interlock test_gpio_invoke
+# GL-0212: test_gpio_sim is the sim build (-DDE_SIM_BUILD=1) of the driver,
+# the sim driver and the de_common truth writer.
+SIM_SOURCES = ../gpio_driver.cpp ../gpio_sim.cpp \
+	../../de_common/de_sim/de_truth_writer.cpp \
+	../../de_common/de_sim/de_sim_context.cpp \
+	../../de_common/de_databus/configFile.cpp \
+	../../de_common/de_databus/localConfigFile.cpp \
+	../../de_common/helpers/helpers.cpp
+
+TESTS = test_gpio_caps test_gpio_events test_gpio_idem test_gpio_interlock test_gpio_invoke test_gpio_sim
 
 .PHONY: all clean run test
 
@@ -46,6 +55,9 @@ test_gpio_interlock: test_gpio_interlock.cpp ../gpio_interlock.hpp $(CAP_SOURCES
 
 test_gpio_invoke: test_gpio_invoke.cpp ../gpio_main.hpp $(INVOKE_SOURCES)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -o $@ $< $(INVOKE_SOURCES) -lpthread
+
+test_gpio_sim: test_gpio_sim.cpp ../gpio_sim.hpp $(SIM_SOURCES)
+	$(CXX) $(CXXFLAGS) -DDE_SIM_BUILD=1 $(INCLUDES) -o $@ $< $(SIM_SOURCES) -lpthread
 
 run: all
 	@fail=0; \
