@@ -14,7 +14,7 @@
  */
 
 #include "gpio_hw.hpp"
-#include "../de_common/helpers/de_sim_gate.hpp"
+#include "../de_common/de_platform/de_sim_gate.hpp"
 
 #if DE_SIM_BUILD
 #include <map>

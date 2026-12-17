@@ -7,7 +7,7 @@
  *
  * */
 
-#include "./de_common/helpers/de_sim_gate.hpp"
+#include "./de_common/de_platform/de_sim_gate.hpp"
 #include "./gpio/gpio_hw.hpp"
 #include "./gpio/gpio_sim.hpp"
 #include "./gpio/gpio_driver.hpp"

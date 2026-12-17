@@ -23,7 +23,7 @@
 
 #include <sys/types.h>
 
-#include "../de_common/helpers/de_driver_factory.hpp"
+#include "../de_common/de_platform/de_driver_factory.hpp"
 
 namespace de
 {
